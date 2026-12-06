@@ -23,6 +23,10 @@ type ExtractOptions struct {
 }
 
 func ExtractAmazon(htmlText string, opts ExtractOptions) (Snapshot, error) {
+	return extractAmazon(htmlText, opts, nil)
+}
+
+func extractAmazon(htmlText string, opts ExtractOptions, onOffer func(*html.Node, bool, Snapshot)) (Snapshot, error) {
 	root, err := html.Parse(strings.NewReader(htmlText))
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("parse html: %w", err)
@@ -79,13 +83,14 @@ func ExtractAmazon(htmlText string, opts ExtractOptions) (Snapshot, error) {
 	if out.ImageURL != "" && !contains(out.Images, out.ImageURL) {
 		out.Images = append([]string{out.ImageURL}, out.Images...)
 	}
-	out.Price, out.Currency = normalizePrice(firstNonEmpty(
+	rawPrice := firstNonEmpty(
 		firstTextBySelector(root, "corePrice_feature_div", "a-offscreen"),
 		firstTextBySelector(root, "apex_desktop", "a-offscreen"),
 		firstTextByClassUnderClass(root, "apexPriceToPay", "a-offscreen"),
 		firstTextByClassUnderClass(root, "priceToPay", "a-offscreen"),
 		firstTextByClass(root, "a-offscreen"),
-	))
+	)
+	out.Price, out.Currency = normalizePrice(rawPrice)
 	out.Availability = amazonAvailability(root)
 	out.Seller = amazonSeller(root)
 	out.ShipsFrom = amazonShipsFrom(root, out.Seller)
@@ -115,6 +120,13 @@ func ExtractAmazon(htmlText string, opts ExtractOptions) (Snapshot, error) {
 		out.Confidence = "high"
 	} else {
 		out.Confidence = "medium"
+	}
+	if onOffer != nil {
+		n, ambiguous := selectedAmazonPrice(root)
+		if n == nil || clean(nodeText(n)) != rawPrice {
+			ambiguous = true
+		}
+		onOffer(n, ambiguous, out)
 	}
 	return out, nil
 }
