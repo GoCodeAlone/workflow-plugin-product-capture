@@ -63,7 +63,7 @@ jobs:
           export GOCACHE="$work/cache" GOMODCACHE="$work/modules"
           version=$(jq -er '.version | select(type == "string")' plugin.json)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=readonly -p=2 \
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=readonly -modcacherw -p=2 \
             -ldflags="-s -w -X github.com/GoCodeAlone/workflow-plugin-product-capture/internal/plugin.Version=${version}" \
             -o "$work/plugin" ./cmd/workflow-plugin-product-capture
           sha256sum "$work/plugin" > "$work/plugin.sha256"
