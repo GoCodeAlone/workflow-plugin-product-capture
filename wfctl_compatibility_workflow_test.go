@@ -1,0 +1,68 @@
+package productcapture_test
+
+import (
+	"os"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+func TestWfctlCompatibilityIsNonpublishingAndPaired(t *testing.T) {
+	data, err := os.ReadFile(".github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var workflow struct {
+		Jobs map[string]struct {
+			Runner      string            `yaml:"runs-on"`
+			Timeout     int               `yaml:"timeout-minutes"`
+			Permissions map[string]string `yaml:"permissions"`
+			Env         map[string]string `yaml:"env"`
+			Steps       []struct {
+				Uses string
+				Run  string
+				With map[string]any
+			}
+		}
+	}
+	if err := yaml.Unmarshal(data, &workflow); err != nil {
+		t.Fatal(err)
+	}
+	job, ok := workflow.Jobs["wfctl-compatibility"]
+	if !ok || job.Runner != "ubuntu-latest" || job.Timeout != 12 || len(job.Permissions) != 1 || job.Permissions["contents"] != "read" {
+		t.Fatal("probe scope changed")
+	}
+	if len(job.Steps) != 3 || job.Steps[0].With["persist-credentials"] != false || job.Steps[1].With["cache"] != false {
+		t.Fatal("probe checkout/cache contract changed")
+	}
+	if job.Env["GOPRIVATE"] != "" || job.Env["GONOSUMDB"] != "" || job.Env["GOPROXY"] != "https://proxy.golang.org" || job.Env["GOTOOLCHAIN"] != "local" {
+		t.Fatal("probe requires anonymous pinned module resolution")
+	}
+	run := job.Steps[2].Run
+	for _, want := range []string{
+		"v0.74.6 e471470fbf82bcf9bb11de338b727b0c38b426c955f1740e0d6e88eca604436a",
+		"v0.87.0 50e35f55d433f570b5f0e45274e8f505127c433c7e828917eb101a8e49995fc1",
+		"CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=readonly",
+		"internal/plugin.Version=${version}", "sha256sum -c -",
+		"plugin validate-contract --for-publish", "plugin verify-capabilities --binary \"$work/plugin\"",
+		"env -i HOME=", "timeout --kill-after=5s 60s", "test \"$failed\" -eq 0",
+		"trap 'rm -rf -- \"$work\"' EXIT",
+	} {
+		if !strings.Contains(run, want) {
+			t.Fatalf("missing probe constraint %q", want)
+		}
+	}
+	if strings.Count(run, "sha256sum -c \"$work/plugin.sha256\"") != 2 {
+		t.Fatal("binary must be checked before and after each tool")
+	}
+	encoded, err := yaml.Marshal(job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"secrets.", "github.token", "upload-artifact", "goreleaser", "docker", "repository-dispatch", "git push", "gh release", "provider probe"} {
+		if strings.Contains(string(encoded), forbidden) {
+			t.Fatalf("unexpected probe authority: %s", forbidden)
+		}
+	}
+}

@@ -30,3 +30,66 @@ jobs:
       - run: go run ./cmd/release-prep
       - run: go test ./... -race -count=1
       - run: go vet ./...
+  wfctl-compatibility:
+    name: Nonpublishing wfctl compatibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    env:
+      GOPRIVATE: ''
+      GONOSUMDB: ''
+      GOPROXY: https://proxy.golang.org
+      GOSUMDB: sum.golang.org
+      GOTOOLCHAIN: local
+      GIT_TERMINAL_PROMPT: '0'
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Compare checksum-pinned wfctl tools against one Linux binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -s)" = Linux
+          test "$(uname -m)" = x86_64
+          work=$(mktemp -d "${RUNNER_TEMP}/product-capture-wfctl.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir -p "$work/home" "$work/tmp" "$work/cache" "$work/modules"
+          export GOCACHE="$work/cache" GOMODCACHE="$work/modules"
+          version=$(jq -er '.version | select(type == "string")' plugin.json)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=readonly -modcacherw -p=2 \
+            -ldflags="-s -w -X github.com/GoCodeAlone/workflow-plugin-product-capture/internal/plugin.Version=${version}" \
+            -o "$work/plugin" ./cmd/workflow-plugin-product-capture
+          sha256sum "$work/plugin" > "$work/plugin.sha256"
+          failed=0
+          while read -r tool_version digest; do
+            tool="$work/wfctl-${tool_version}"
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --connect-timeout 10 --max-time 120 --max-filesize 160000000 \
+              "https://github.com/GoCodeAlone/workflow/releases/download/${tool_version}/wfctl-linux-amd64" \
+              -o "$tool"
+            printf '%s  %s\n' "$digest" "$tool" | sha256sum -c -
+            chmod 500 "$tool"
+            sha256sum -c "$work/plugin.sha256"
+            echo "Checking ${tool_version} against unchanged Linux plugin"
+            if ! timeout --kill-after=5s 60s env -i HOME="$work/home" TMPDIR="$work/tmp" PATH=/usr/bin:/bin \
+              "$tool" plugin validate-contract --for-publish --tag "v${version}" .; then
+              failed=1
+            fi
+            if ! timeout --kill-after=5s 60s env -i HOME="$work/home" TMPDIR="$work/tmp" PATH=/usr/bin:/bin \
+              "$tool" plugin verify-capabilities --binary "$work/plugin" .; then
+              failed=1
+            fi
+            sha256sum -c "$work/plugin.sha256"
+          done <<'TOOLS'
+          v0.74.6 e471470fbf82bcf9bb11de338b727b0c38b426c955f1740e0d6e88eca604436a
+          v0.87.0 50e35f55d433f570b5f0e45274e8f505127c433c7e828917eb101a8e49995fc1
+          TOOLS
+          git diff --exit-code -- go.mod go.sum plugin.json plugin.contracts.json
+          test "$failed" -eq 0
