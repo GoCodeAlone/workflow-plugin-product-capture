@@ -61,6 +61,10 @@ jobs:
           trap 'rm -rf -- "$work"' EXIT
           mkdir -p "$work/home" "$work/tmp" "$work/cache" "$work/modules"
           export GOCACHE="$work/cache" GOMODCACHE="$work/modules"
+          go_bin_dir=$(dirname "$(command -v go)")
+          expected_go=$(awk '$1 == "go" { print $2; exit }' go.mod)
+          test -n "$expected_go"
+          test "$(GOTOOLCHAIN=local go env GOVERSION)" = "go${expected_go}"
           version=$(jq -er '.version | select(type == "string")' plugin.json)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=readonly -modcacherw -p=2 \
@@ -78,11 +82,15 @@ jobs:
             chmod 500 "$tool"
             sha256sum -c "$work/plugin.sha256"
             echo "Checking ${tool_version} against unchanged Linux plugin"
-            if ! timeout --kill-after=5s 60s env -i HOME="$work/home" TMPDIR="$work/tmp" PATH=/usr/bin:/bin \
+            if ! timeout --kill-after=5s 60s env -i HOME="$work/home" TMPDIR="$work/tmp" \
+              PATH="$go_bin_dir:/usr/bin:/bin" GOTOOLCHAIN=local \
+              GOCACHE="$work/cache" GOMODCACHE="$work/modules" GOFLAGS="-mod=readonly -modcacherw" \
               "$tool" plugin validate-contract --for-publish --tag "v${version}" .; then
               failed=1
             fi
-            if ! timeout --kill-after=5s 60s env -i HOME="$work/home" TMPDIR="$work/tmp" PATH=/usr/bin:/bin \
+            if ! timeout --kill-after=5s 60s env -i HOME="$work/home" TMPDIR="$work/tmp" \
+              PATH="$go_bin_dir:/usr/bin:/bin" GOTOOLCHAIN=local \
+              GOCACHE="$work/cache" GOMODCACHE="$work/modules" GOFLAGS="-mod=readonly -modcacherw" \
               "$tool" plugin verify-capabilities --binary "$work/plugin" .; then
               failed=1
             fi
