@@ -2,6 +2,7 @@ package snapshot
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -48,6 +49,13 @@ func TestExtractAmazonObservedXboxShape(t *testing.T) {
 	}
 	if got.ImageURL == "" || len(got.Images) < 2 {
 		t.Fatalf("images: image=%q all=%+v", got.ImageURL, got.Images)
+	}
+	wantImages := []string{
+		"https://m.media-amazon.com/images/I/61WV2vIMfFL._SX342_.jpg",
+		"https://m.media-amazon.com/images/I/61WV2vIMfFL._SX425_.jpg",
+	}
+	if !slices.Equal(got.Images, wantImages) {
+		t.Fatalf("images order: got %v, want %v", got.Images, wantImages)
 	}
 	if !strings.Contains(got.Description, "FASTEST, MOST POWERFUL XBOX") {
 		t.Fatalf("description: %q", got.Description)

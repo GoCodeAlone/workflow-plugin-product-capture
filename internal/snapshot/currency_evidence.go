@@ -1,6 +1,8 @@
 package snapshot
 
 import (
+	"bytes"
+	"io"
 	"regexp"
 	"strings"
 
@@ -16,6 +18,9 @@ func amazonWithCurrencyEvidence(doc string, opts ExtractOptions, supported map[s
 			observed = observedOfferCurrency(n, s, supported)
 		}
 	})
+	if observed != "" && ambiguousCurrencyAttributeSource(doc) {
+		observed = ""
+	}
 	return out, observed, err
 }
 
@@ -197,4 +202,78 @@ func countedAttr(n *html.Node, key string) (string, int) {
 		}
 	}
 	return value, count
+}
+
+// Newer x/net tokenizers discard duplicate keys before exposing attributes.
+// Refuse optional provenance when the raw source has duplicate evidence-bearing
+// attributes, even outside the selected Offer. Never change the legacy Snapshot.
+func ambiguousCurrencyAttributeSource(doc string) bool {
+	z := html.NewTokenizer(strings.NewReader(doc))
+	for {
+		switch z.Next() {
+		case html.ErrorToken:
+			return z.Err() != io.EOF
+		case html.StartTagToken, html.SelfClosingTagToken:
+			if ambiguousCurrencyAttributeTag(z.Raw()) {
+				return true
+			}
+		}
+	}
+}
+
+func ambiguousCurrencyAttributeTag(raw []byte) bool {
+	const space = " \t\n\r\f"
+	i := bytes.IndexAny(raw, space+"/>")
+	if i < 0 {
+		return true
+	}
+	raw = raw[i:]
+	var seen uint8
+	for {
+		raw = bytes.TrimLeft(raw, space+"/")
+		if len(raw) == 0 {
+			return true
+		}
+		if raw[0] == '>' {
+			return false
+		}
+		i := bytes.IndexAny(raw, space+"/=>")
+		if i <= 0 {
+			return true
+		}
+		for bit, key := range []string{"itemscope", "itemtype", "itemprop", "itemref", "content"} {
+			if bytes.EqualFold(raw[:i], []byte(key)) {
+				mask := uint8(1 << bit)
+				if seen&mask != 0 {
+					return true
+				}
+				seen |= mask
+				break
+			}
+		}
+		raw = bytes.TrimLeft(raw[i:], space)
+		if len(raw) == 0 {
+			return true
+		}
+		if raw[0] != '=' {
+			continue
+		}
+		raw = bytes.TrimLeft(raw[1:], space)
+		if len(raw) == 0 {
+			return true
+		}
+		if raw[0] == '\'' || raw[0] == '"' {
+			end := bytes.IndexByte(raw[1:], raw[0])
+			if end < 0 {
+				return true
+			}
+			raw = raw[end+2:]
+		} else {
+			end := bytes.IndexAny(raw, space+">")
+			if end < 0 {
+				return true
+			}
+			raw = raw[end:]
+		}
+	}
 }
