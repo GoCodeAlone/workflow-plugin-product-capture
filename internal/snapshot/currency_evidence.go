@@ -208,7 +208,21 @@ func countedAttr(n *html.Node, key string) (string, int) {
 // Refuse optional provenance when the raw source has duplicate evidence-bearing
 // attributes, even outside the selected Offer. Never change the legacy Snapshot.
 func ambiguousCurrencyAttributeSource(doc string) bool {
+	// The DOM parser changes tokenizer raw-text mode in foreign content.
+	// A standalone tokenizer can otherwise swallow real evidence markup.
+	root, err := html.Parse(strings.NewReader(doc))
+	if err != nil {
+		return true
+	}
+	foreignNames := make(map[string]bool)
+	walk(root, func(n *html.Node) bool {
+		if n.Type == html.ElementNode && n.Namespace != "" {
+			foreignNames[strings.ToLower(n.Data)] = true
+		}
+		return true
+	})
 	z := html.NewTokenizer(strings.NewReader(doc))
+	var foreignText bool
 	for {
 		switch z.Next() {
 		case html.ErrorToken:
@@ -217,6 +231,34 @@ func ambiguousCurrencyAttributeSource(doc string) bool {
 			if ambiguousCurrencyAttributeTag(z.Raw()) {
 				return true
 			}
+			name, _ := z.TagName()
+			foreignText = foreignNames[string(name)]
+		case html.TextToken:
+			if foreignText && currencySourceContainsTag(z.Raw()) {
+				return true
+			}
+			foreignText = false
+		default:
+			foreignText = false
+		}
+	}
+}
+
+// A foreign and an HTML element may share a name. Without source offsets,
+// swallowed tag-like text is ambiguous; ordinary text and HTML scripts whose
+// names do not occur in foreign content retain their existing behavior.
+func currencySourceContainsTag(raw []byte) bool {
+	for {
+		i := bytes.IndexByte(raw, '<')
+		if i < 0 {
+			return false
+		}
+		raw = raw[i+1:]
+		if len(raw) > 0 && raw[0] == '/' {
+			raw = raw[1:]
+		}
+		if len(raw) > 0 && (raw[0] >= 'a' && raw[0] <= 'z' || raw[0] >= 'A' && raw[0] <= 'Z') {
+			return true
 		}
 	}
 }
