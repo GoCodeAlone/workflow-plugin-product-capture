@@ -84,7 +84,13 @@ jobs:
           go env -w GOPRIVATE=github.com/GoCodeAlone/*
           go env -w GONOSUMDB=github.com/GoCodeAlone/*
       - name: Build product capture provider binary
-        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o docker/product-capture-browser/product-capture-provider ./cmd/product-capture-provider
+        run: |
+          set -euo pipefail
+          go run ./cmd/release-prep --tag "$GITHUB_REF_NAME"
+          version="${GITHUB_REF_NAME#v}"
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+            -ldflags="-s -w -X github.com/GoCodeAlone/workflow-plugin-product-capture/internal/provider.Version=${version}" \
+            -o docker/product-capture-browser/product-capture-provider ./cmd/product-capture-provider
       - uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
       - uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
         with:
