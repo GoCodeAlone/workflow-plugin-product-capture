@@ -144,11 +144,12 @@ detectable. Do not run it from a credentialed shopping profile.
 
 Release candidates use the repository-owned conformance command to compare a
 direct headed Chrome visit with the real provider diagnostic from the same
-loaded amd64 image:
+loaded amd64 image. The image name below is a local candidate, not evidence of
+a published image or an observed BuyMyWishlist deployment:
 
 ```sh
 go run ./cmd/browser-runtime-conformance \
-  --image product-capture:v0.1.66 \
+  --image product-capture:v0.1.67 \
   --output /tmp/product-capture-conformance.json
 ```
 
