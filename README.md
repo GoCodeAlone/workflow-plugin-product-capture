@@ -149,7 +149,7 @@ a published image or an observed BuyMyWishlist deployment:
 
 ```sh
 go run ./cmd/browser-runtime-conformance \
-  --image product-capture:v0.1.67 \
+  --image product-capture:v0.1.68 \
   --output /tmp/product-capture-conformance.json
 ```
 
