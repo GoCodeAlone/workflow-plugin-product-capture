@@ -235,7 +235,11 @@ func TestReleaseWorkflowBuildsRuntimeProviderBinaryBeforeImage(t *testing.T) {
 	for _, want := range []string{
 		"name: Configure private Go modules for runtime image",
 		"name: Build product capture provider binary",
-		"CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o docker/product-capture-browser/product-capture-provider ./cmd/product-capture-provider",
+		`go run ./cmd/release-prep --tag "$GITHUB_REF_NAME"`,
+		`version="${GITHUB_REF_NAME#v}"`,
+		"CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build",
+		`-ldflags="-s -w -X github.com/GoCodeAlone/workflow-plugin-product-capture/internal/provider.Version=${version}"`,
+		"-o docker/product-capture-browser/product-capture-provider ./cmd/product-capture-provider",
 	} {
 		if !strings.Contains(workflow, want) {
 			t.Fatalf("release workflow missing %q", want)
