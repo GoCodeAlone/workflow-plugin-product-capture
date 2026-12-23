@@ -42,7 +42,7 @@ func TestWfctlCompatibilityIsNonpublishingAndPaired(t *testing.T) {
 	run := job.Steps[2].Run
 	for _, want := range []string{
 		"v0.74.6 e471470fbf82bcf9bb11de338b727b0c38b426c955f1740e0d6e88eca604436a",
-		"v0.87.0 50e35f55d433f570b5f0e45274e8f505127c433c7e828917eb101a8e49995fc1",
+		"v0.88.2 412f36316c7fc848a5a1cb724eb06fb227912ada7833b9be825444860be39217",
 		"CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=readonly",
 		"internal/plugin.Version=${version}", "sha256sum -c -",
 		"plugin validate-contract --for-publish", "plugin verify-capabilities --binary \"$work/plugin\"",
