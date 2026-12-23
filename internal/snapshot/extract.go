@@ -798,6 +798,7 @@ func dynamicImages(raw string) []string {
 	for img := range parsed {
 		out = append(out, img)
 	}
+	sort.Strings(out)
 	return out
 }
 

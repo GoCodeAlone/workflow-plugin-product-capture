@@ -1,6 +1,8 @@
 package snapshot
 
 import (
+	"bytes"
+	"io"
 	"regexp"
 	"strings"
 
@@ -16,6 +18,9 @@ func amazonWithCurrencyEvidence(doc string, opts ExtractOptions, supported map[s
 			observed = observedOfferCurrency(n, s, supported)
 		}
 	})
+	if observed != "" && ambiguousCurrencyAttributeSource(doc) {
+		observed = ""
+	}
 	return out, observed, err
 }
 
@@ -197,4 +202,120 @@ func countedAttr(n *html.Node, key string) (string, int) {
 		}
 	}
 	return value, count
+}
+
+// Newer x/net tokenizers discard duplicate keys before exposing attributes.
+// Refuse optional provenance when the raw source has duplicate evidence-bearing
+// attributes, even outside the selected Offer. Never change the legacy Snapshot.
+func ambiguousCurrencyAttributeSource(doc string) bool {
+	// The DOM parser changes tokenizer raw-text mode in foreign content.
+	// A standalone tokenizer can otherwise swallow real evidence markup.
+	root, err := html.Parse(strings.NewReader(doc))
+	if err != nil {
+		return true
+	}
+	foreignNames := make(map[string]bool)
+	walk(root, func(n *html.Node) bool {
+		if n.Type == html.ElementNode && n.Namespace != "" {
+			foreignNames[strings.ToLower(n.Data)] = true
+		}
+		return true
+	})
+	z := html.NewTokenizer(strings.NewReader(doc))
+	var foreignText bool
+	for {
+		switch z.Next() {
+		case html.ErrorToken:
+			return z.Err() != io.EOF
+		case html.StartTagToken, html.SelfClosingTagToken:
+			if ambiguousCurrencyAttributeTag(z.Raw()) {
+				return true
+			}
+			name, _ := z.TagName()
+			foreignText = foreignNames[string(name)]
+		case html.TextToken:
+			if foreignText && currencySourceContainsTag(z.Raw()) {
+				return true
+			}
+			foreignText = false
+		default:
+			foreignText = false
+		}
+	}
+}
+
+// A foreign and an HTML element may share a name. Without source offsets,
+// swallowed tag-like text is ambiguous; ordinary text and HTML scripts whose
+// names do not occur in foreign content retain their existing behavior.
+func currencySourceContainsTag(raw []byte) bool {
+	for {
+		i := bytes.IndexByte(raw, '<')
+		if i < 0 {
+			return false
+		}
+		raw = raw[i+1:]
+		if len(raw) > 0 && raw[0] == '/' {
+			raw = raw[1:]
+		}
+		if len(raw) > 0 && (raw[0] >= 'a' && raw[0] <= 'z' || raw[0] >= 'A' && raw[0] <= 'Z') {
+			return true
+		}
+	}
+}
+
+func ambiguousCurrencyAttributeTag(raw []byte) bool {
+	const space = " \t\n\r\f"
+	i := bytes.IndexAny(raw, space+"/>")
+	if i < 0 {
+		return true
+	}
+	raw = raw[i:]
+	var seen uint8
+	for {
+		raw = bytes.TrimLeft(raw, space+"/")
+		if len(raw) == 0 {
+			return true
+		}
+		if raw[0] == '>' {
+			return false
+		}
+		i := bytes.IndexAny(raw, space+"/=>")
+		if i <= 0 {
+			return true
+		}
+		for bit, key := range []string{"itemscope", "itemtype", "itemprop", "itemref", "content"} {
+			if bytes.EqualFold(raw[:i], []byte(key)) {
+				mask := uint8(1 << bit)
+				if seen&mask != 0 {
+					return true
+				}
+				seen |= mask
+				break
+			}
+		}
+		raw = bytes.TrimLeft(raw[i:], space)
+		if len(raw) == 0 {
+			return true
+		}
+		if raw[0] != '=' {
+			continue
+		}
+		raw = bytes.TrimLeft(raw[1:], space)
+		if len(raw) == 0 {
+			return true
+		}
+		if raw[0] == '\'' || raw[0] == '"' {
+			end := bytes.IndexByte(raw[1:], raw[0])
+			if end < 0 {
+				return true
+			}
+			raw = raw[end+2:]
+		} else {
+			end := bytes.IndexAny(raw, space+">")
+			if end < 0 {
+				return true
+			}
+			raw = raw[end:]
+		}
+	}
 }

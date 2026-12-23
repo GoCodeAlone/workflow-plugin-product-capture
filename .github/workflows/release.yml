@@ -53,15 +53,23 @@ jobs:
       # workflow#765: runtime truth-check via plugin verify-capabilities.
       - name: Verify capabilities (runtime truth-check)
         run: |
+          set -euo pipefail
+          test "$(uname -s)" = Linux
           RUNNER_ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
-          BIN=$(jq -r --arg arch "$RUNNER_ARCH" \
-            '[.[] | select(.type=="Binary" and .goos=="linux" and .goarch==$arch and (.name|startswith("workflow-plugin-product-capture")))] | .[0].path // ""' \
-            dist/artifacts.json)
-          if [ -z "$BIN" ] || [ "$BIN" = "null" ]; then
-            echo "::warning::No matching linux/$RUNNER_ARCH binary in dist/artifacts.json; skipping verify-capabilities"
-            jq '.[] | {name, type, goos, goarch, path}' dist/artifacts.json
-            exit 0
-          fi
+          case "$RUNNER_ARCH" in amd64|arm64) ;; *) exit 1 ;; esac
+          BIN=$(jq -er --arg arch "$RUNNER_ARCH" '
+            [.[] | select(.type=="Binary" and .goos=="linux" and .goarch==$arch
+              and .name=="workflow-plugin-product-capture"
+              and .extra.ID=="workflow-plugin-product-capture")]
+            | if length != 1 then error("expected exactly one native plugin")
+              else .[0].path
+                | if type=="string" and length>0 then .
+                  else error("missing native plugin path") end
+              end
+          ' dist/artifacts.json)
+          test -f "$BIN"
+          test -r "$BIN"
+          test -x "$BIN"
           "${{ runner.temp }}/wfctl-bin/wfctl" plugin verify-capabilities --binary "$BIN" .
   runtime-image:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -84,7 +92,13 @@ jobs:
           go env -w GOPRIVATE=github.com/GoCodeAlone/*
           go env -w GONOSUMDB=github.com/GoCodeAlone/*
       - name: Build product capture provider binary
-        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o docker/product-capture-browser/product-capture-provider ./cmd/product-capture-provider
+        run: |
+          set -euo pipefail
+          go run ./cmd/release-prep --tag "$GITHUB_REF_NAME"
+          version="${GITHUB_REF_NAME#v}"
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+            -ldflags="-s -w -X github.com/GoCodeAlone/workflow-plugin-product-capture/internal/provider.Version=${version}" \
+            -o docker/product-capture-browser/product-capture-provider ./cmd/product-capture-provider
       - uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
       - uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
         with:
