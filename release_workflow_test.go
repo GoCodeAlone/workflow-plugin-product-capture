@@ -18,6 +18,9 @@ func TestReleaseWorkflowUsesGlobalDispatchToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	workflow := string(data)
+	if !strings.Contains(workflow, "WFCTL_VERSION: v0.95.1") {
+		t.Fatal("release validation must use the qualified wfctl v0.95.1")
+	}
 	if !strings.Contains(workflow, "token: ${{ secrets.REPO_DISPATCH_TOKEN }}") {
 		t.Fatal("release workflow must use globally configured REPO_DISPATCH_TOKEN for repository_dispatch")
 	}

@@ -53,6 +53,12 @@ binary. Existing deployments retain their verified browser runtime digest or
 component binding until a new release completes its runtime conformance and
 the independently verified new digest is explicitly adopted.
 
+Current development adopts Workflow 0.95.1 and Compute Core 0.9.4. Tag
+release validation uses wfctl 0.95.1, and the nonpublishing compatibility
+matrix additionally checks 0.95.1 while retaining all three prior versions.
+This dependency-only update does not change the declared engine compatibility
+floor or provider contract; normal runtime qualification remains required.
+
 ## Worker runtime
 
 Provider workloads should use the promoted component runtime that wfcompute
