@@ -3,8 +3,8 @@ module github.com/GoCodeAlone/workflow-plugin-product-capture
 go 1.27.5
 
 require (
-	github.com/GoCodeAlone/workflow v0.93.1
-	github.com/GoCodeAlone/workflow-plugin-compute-core v0.9.3
+	github.com/GoCodeAlone/workflow v0.95.1
+	github.com/GoCodeAlone/workflow-plugin-compute-core v0.9.4
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	golang.org/x/mod v0.42.0
 	golang.org/x/net v0.64.0

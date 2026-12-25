@@ -99,6 +99,7 @@ jobs:
           v0.74.6 e471470fbf82bcf9bb11de338b727b0c38b426c955f1740e0d6e88eca604436a
           v0.88.3 0294b30a8057aa50d4a57ebc65063b29a722b9027ed99a44f6f2353aece6df33
           v0.93.1 4832a5e4b00509561268ae1ec5867cc04671d530afb575c7dd4462d5238329ce
+          v0.95.1 0cfe81a03163171e69791b9d52ef2836e274d9e0e713f9c476bd295b02834b1c
           TOOLS
           git diff --exit-code -- go.mod go.sum plugin.json plugin.contracts.json
           test "$failed" -eq 0

@@ -24,10 +24,10 @@ jobs:
           git config --global url."https://x-access-token:${RELEASES_TOKEN}@github.com/GoCodeAlone/".insteadOf "https://github.com/GoCodeAlone/"
           go env -w GOPRIVATE=github.com/GoCodeAlone/*
           go env -w GONOSUMDB=github.com/GoCodeAlone/*
-      - name: Install wfctl v0.93.1
+      - name: Install wfctl v0.95.1
         env:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN || github.token }}
-          WFCTL_VERSION: v0.93.1
+          WFCTL_VERSION: v0.95.1
         run: |
           set -euo pipefail
           runner_arch=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
