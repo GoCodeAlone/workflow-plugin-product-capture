@@ -43,6 +43,16 @@ mode is used by unit tests and never emits raw HTML in the provider response.
 Generated Playwright script regressions execute with `node` when it is present.
 CI provisions Node explicitly so those regressions are always exercised there.
 
+## Compatibility and upgrade
+
+The v0.1.69 patch adopts Workflow 0.93.1 and the public Compute Core SDK
+0.9.3 without changing the product-capture step or provider contracts. The
+release validation uses wfctl 0.93.1; the nonpublishing compatibility matrix
+retains the historical 0.74.6 and 0.88.3 checks against the same plugin
+binary. Existing deployments retain their verified browser runtime digest or
+component binding until a new release completes its runtime conformance and
+the independently verified new digest is explicitly adopted.
+
 ## Worker runtime
 
 Provider workloads should use the promoted component runtime that wfcompute
@@ -149,7 +159,7 @@ a published image or an observed BuyMyWishlist deployment:
 
 ```sh
 go run ./cmd/browser-runtime-conformance \
-  --image product-capture:v0.1.68 \
+  --image product-capture:v0.1.69 \
   --output /tmp/product-capture-conformance.json
 ```
 
