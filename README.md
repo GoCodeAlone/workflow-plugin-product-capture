@@ -45,19 +45,38 @@ CI provisions Node explicitly so those regressions are always exercised there.
 
 ## Compatibility and upgrade
 
-The v0.1.69 patch adopts Workflow 0.93.1 and the public Compute Core SDK
-0.9.3 without changing the product-capture step or provider contracts. The
-release validation uses wfctl 0.93.1; the nonpublishing compatibility matrix
-retains the historical 0.74.6 and 0.88.3 checks against the same plugin
-binary. Existing deployments retain their verified browser runtime digest or
-component binding until a new release completes its runtime conformance and
-the independently verified new digest is explicitly adopted.
+The preceding published release adopted Workflow 0.93.1 and the public
+Compute Core SDK 0.9.3. Existing deployments retain their verified browser
+runtime digest or component binding until a new release completes its runtime
+conformance and the independently verified new digest is explicitly adopted.
 
-Current development adopts Workflow 0.95.1 and Compute Core 0.9.4. Tag
-release validation uses wfctl 0.95.1, and the nonpublishing compatibility
-matrix additionally checks 0.95.1 while retaining all three prior versions.
-This dependency-only update does not change the declared engine compatibility
-floor or provider contract; normal runtime qualification remains required.
+The unpublished v0.1.71 release candidate adopts Workflow 0.95.1 and
+Compute Core 0.9.4. Tag release validation uses wfctl 0.95.1, and the
+nonpublishing compatibility matrix also retains 0.74.6, 0.88.3 and 0.93.1
+against the same plugin binary. This dependency and release-metadata update
+does not change the declared engine compatibility floor or provider contract;
+normal runtime qualification remains required.
+
+## Preparing an immutable release tag
+
+Choose the intended unused patch tag before editing release metadata. From the
+reviewed release candidate, stamp and check that exact tag with the existing
+release-prep command:
+
+```sh
+tag=v0.1.71 # replace with the intended unused release tag
+go run ./cmd/release-prep --tag "$tag" --write
+go run ./cmd/release-prep --tag "$tag"
+go test ./...
+```
+
+After the metadata is reviewed and merged, the release owner must rerun
+`go run ./cmd/release-prep --tag "$tag"` on the exact signed, qualified main
+commit before creating the tag. The ordinary no-argument CI check validates
+the declared manifest version, not an intended future tag. The tag-triggered
+release repeats the exact-tag check and wfctl publication-contract validation;
+a stale manifest must stop before tagging. Preserve failed tags rather than
+moving, deleting, or reusing them.
 
 ## Worker runtime
 
@@ -165,7 +184,7 @@ a published image or an observed BuyMyWishlist deployment:
 
 ```sh
 go run ./cmd/browser-runtime-conformance \
-  --image product-capture:v0.1.69 \
+  --image product-capture:v0.1.71 \
   --output /tmp/product-capture-conformance.json
 ```
 
