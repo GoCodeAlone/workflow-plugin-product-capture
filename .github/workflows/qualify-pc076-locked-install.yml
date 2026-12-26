@@ -1,0 +1,161 @@
+# Temporary public qualification only. Never merge this workflow.
+name: Qualify Product Capture v0.1.76 locked install
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: >-
+      github.event.pull_request.draft == true &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.repository == 'GoCodeAlone/workflow-plugin-product-capture' &&
+      github.event.pull_request.head.ref == 'qualify/pc076-locked-install-20261226' &&
+      github.event.pull_request.base.sha == '8f230cebcefeabd1dc29172de79d91338e2e40cf'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Bind exact public draft source
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$BASE" = 8f230cebcefeabd1dc29172de79d91338e2e40cf
+          test "$(git rev-parse HEAD)" = "$HEAD"
+          test "$(git show -s --format=%P HEAD)" = "$BASE"
+          test "$(git rev-parse "$BASE^{tree}")" = 9fafec1d7f5567e1a4228956d83d622810de8b51
+          test "$(git diff --name-status "$BASE" HEAD)" = $'A\t.github/workflows/qualify-pc076-locked-install.yml'
+          test -z "$(git status --porcelain)"
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$(uname -s)" = Linux
+          test "$(uname -m)" = x86_64
+      - uses: GoCodeAlone/setup-wfctl@2e0915cc52dc050bd004dd2116ee151f5c243de7 # v1.3.0
+        with:
+          version: v0.96.2
+          install-dir: ${{ runner.temp }}/pc076-wfctl-${{ github.run_id }}-${{ github.run_attempt }}
+          expected-sha256: ad4d84a3166be89f380428d7557ec8059a858a6c124ecf0cae474fec4ffda093
+          use-cache: 'false'
+          skip-update: true
+          token: ''
+      - name: Cold and warm public locked installs
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d "$RUNNER_TEMP/pc076-locked.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          receipt="$RUNNER_TEMP/pc076-receipt-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -m 0700 "$receipt"
+          mkdir -m 0700 "$work"/{home,config,cache,data,tmp,project,plugins}
+          wfctl="$RUNNER_TEMP/pc076-wfctl-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/wfctl"
+          test -f "$wfctl" && test ! -L "$wfctl"
+          test "$(wc -c < "$wfctl")" -eq 154685912
+          printf '%s  %s\n' ad4d84a3166be89f380428d7557ec8059a858a6c124ecf0cae474fec4ffda093 "$wfctl" | sha256sum -c -
+          clean=(env -i PATH=/usr/bin:/bin LANG=C LC_ALL=C HOME="$work/home" XDG_CONFIG_HOME="$work/config" XDG_CACHE_HOME="$work/cache" XDG_DATA_HOME="$work/data" TMPDIR="$work/tmp" WFCTL_NO_UPDATE_CHECK=1)
+          test "$("${clean[@]}" "$wfctl" version 2>&1)" = v0.96.2
+          cd "$work/project"
+          cat > wfctl.yaml <<'MANIFEST'
+          version: 1
+          plugins:
+            - name: workflow-plugin-product-capture
+              version: v0.1.76
+              source: github.com/GoCodeAlone/workflow-plugin-product-capture
+          MANIFEST
+          cat > .wfctl-lock.yaml <<'LOCK'
+          version: 1
+          plugins:
+            workflow-plugin-product-capture:
+              version: v0.1.76
+              source: github.com/GoCodeAlone/workflow-plugin-product-capture
+          LOCK
+          cat > registry.yaml <<'REGISTRY'
+          registries:
+            - name: qualified-pages
+              type: static
+              url: https://gocodealone.github.io/workflow-registry/v1
+              priority: 0
+              compatibilityEvidence:
+                trust: first_party
+          REGISTRY
+          cp wfctl.yaml "$receipt/manifest.yaml"
+          cp .wfctl-lock.yaml "$receipt/lock.yaml"
+          cp registry.yaml "$receipt/registry.yaml"
+          registry_url=https://gocodealone.github.io/workflow-registry/v1/plugins/workflow-plugin-product-capture/manifest.json
+          "${clean[@]}" curl --disable --fail --silent --show-error --proto '=https' --max-time 30 --max-filesize 65536 "$registry_url" > "$receipt/registry-before.json"
+          python3 - "$receipt/registry-before.json" <<'PYTHON'
+          import json, sys
+          m=json.load(open(sys.argv[1]))
+          expected={
+              ("darwin","amd64"):"321692a147dc5c2e886dba35a3fdf6268b2261221d1ecdcf10b6adf4a751bb34",
+              ("darwin","arm64"):"a246247fd0570603170d08f63cd22445e1e4c6791f7ace9c38b18e0f5011c27e",
+              ("linux","amd64"):"1d5bf7baff1c7a3202a516f796b9fd8f5c01e53abebc43bcf9380bacea6c36e3",
+              ("linux","arm64"):"b9ad632a639ac51e656dbfdcde8db2e891c7d8b3479e8208008fe164cf4af522",
+              ("windows","amd64"):"9e8522ffbc31023c8482fa1ad8cc526cc008c15ef067931b81c52204c07962a3",
+              ("windows","arm64"):"a4250ffd0ed5a0678a5470105e268913da61ac6ecda6791ac4a9645dd9467cb0",
+          }
+          assert m["name"]=="workflow-plugin-product-capture" and m["version"]=="0.1.76"
+          assert m["private"] is False and m["type"]=="external" and m["tier"]=="community"
+          assert m["minEngineVersion"]=="0.57.4" and len(m["downloads"])==6
+          seen=set()
+          for d in m["downloads"]:
+              k=(d["os"],d["arch"])
+              assert k not in seen and expected[k]==d["sha256"]
+              assert d["url"]==f"https://github.com/GoCodeAlone/workflow-plugin-product-capture/releases/download/v0.1.76/workflow-plugin-product-capture-{k[0]}-{k[1]}.tar.gz"
+              seen.add(k)
+          assert seen==set(expected)
+          PYTHON
+          test -z "$(find "$work/plugins" -mindepth 1 -print -quit)"
+          for phase in cold warm; do
+            "${clean[@]}" timeout 120s "$wfctl" plugin install --locked --manifest "$work/project/wfctl.yaml" --lock-file "$work/project/.wfctl-lock.yaml" --config "$work/project/registry.yaml" --plugin-dir "$work/plugins" --engine-version v0.93.0 > "$receipt/$phase.log" 2>&1
+            grep -F 'Found in registry "qualified-pages".' "$receipt/$phase.log"
+            grep -F 'Checksum verified.' "$receipt/$phase.log"
+            cmp wfctl.yaml "$receipt/manifest.yaml"
+            cmp .wfctl-lock.yaml "$receipt/lock.yaml"
+            cmp registry.yaml "$receipt/registry.yaml"
+            python3 - "$work/plugins" "$receipt/$phase-inventory.json" "$receipt/registry-before.json" <<'PYTHON'
+          import hashlib,json,pathlib,sys
+          root=pathlib.Path(sys.argv[1]); out=pathlib.Path(sys.argv[2]); registry=json.load(open(sys.argv[3]))
+          assert [x.name for x in root.iterdir()]==["product-capture"]
+          result={}
+          for p in sorted(root.rglob("*")):
+              assert not p.is_symlink()
+              if p.is_dir():continue
+              assert p.is_file() and p.stat().st_size<=64*1024*1024
+              with p.open("rb") as f: h=hashlib.file_digest(f,"sha256").hexdigest()
+              result[str(p.relative_to(root))]={"bytes":p.stat().st_size,"sha256":h}
+          assert result["product-capture/product-capture"]=={"bytes":33390752,"sha256":"d28fa725fc4d4ab661c88ec6117218d3579182eb28665c9bd0b1fefb7f9f429a"}
+          assert result["product-capture/product-capture-provider"]=={"bytes":12955808,"sha256":"c5d69e56952c5221bad8f855bb25b7be7bd4776fa81f06c2ab6c0346bf54848e"}
+          installed=json.loads((root/"product-capture/plugin.json").read_bytes())
+          assert installed["version"].removeprefix("v")=="0.1.76"
+          assert installed["capabilities"]==registry["capabilities"]
+          assert installed["minEngineVersion"]==registry["minEngineVersion"]
+          out.write_text(json.dumps(result,sort_keys=True,indent=2)+"\n")
+          PYTHON
+          done
+          cmp "$receipt/cold-inventory.json" "$receipt/warm-inventory.json"
+          "${clean[@]}" curl --disable --fail --silent --show-error --proto '=https' --max-time 30 --max-filesize 65536 "$registry_url" > "$receipt/registry-after.json"
+          cmp "$receipt/registry-before.json" "$receipt/registry-after.json"
+          cd "$GITHUB_WORKSPACE"
+          test -z "$(git status --porcelain)"
+          jq -n --arg repo "$GITHUB_REPOSITORY" --arg base "$BASE" --arg head "$HEAD" --arg workflow_sha "$GITHUB_WORKFLOW_SHA" --arg merge_sha "$GITHUB_SHA" --arg tree "$(git rev-parse 'HEAD^{tree}')" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" '
+            {repository:$repo,base:$base,head:$head,tree:$tree,workflow_sha:$workflow_sha,merge_sha:$merge_sha,run:$run,attempt:$attempt,cli:"v0.96.2",cli_sha256:"ad4d84a3166be89f380428d7557ec8059a858a6c124ecf0cae474fec4ffda093",plugin:"v0.1.76",locked_install:"cold_and_warm_reinstall_exact",scope:"synthetic public single-plugin; no cache-hit, engine compatibility or service execution claim"}' > "$receipt/receipt.json"
+          cd "$receipt"
+          sha256sum manifest.yaml lock.yaml registry.yaml registry-before.json registry-after.json cold.log warm.log cold-inventory.json warm-inventory.json receipt.json > checksums.sha256
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 11
+          test "$(du -sb . | cut -f1)" -lt 131072
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: pc076-locked-install-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pc076-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 3
