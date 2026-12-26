@@ -1,0 +1,287 @@
+# Temporary metadata qualification only. Never merge this workflow into main.
+name: Qualify Product Capture dependency pins (temporary)
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, converted_to_draft]
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    if: >-
+      github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'qualification/product-capture-workflow-core-v0962-v0121' &&
+      github.event.pull_request.base.sha == '7469930094044f4ea9bae635557c2ba37499c442'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: 7469930094044f4ea9bae635557c2ba37499c442
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Resolve and verify exact dual dependency files
+        env:
+          BASE: 7469930094044f4ea9bae635557c2ba37499c442
+          TREE: 06db21b54e6349280e2913c073345466c39da9d1
+          FROZEN_TREE: b863d139fa1e48c32541b78e06081108628ddb80
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          GOWORK: off
+          GOENV: off
+          GOFLAGS: ''
+          GOTOOLCHAIN: local
+          GOPROXY: https://proxy.golang.org
+          GOSUMDB: sum.golang.org
+          GOPRIVATE: ''
+          GONOPROXY: none
+          GONOSUMDB: none
+          GOVCS: '*:off'
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage=initial
+          mark() { stage="$1"; printf 'QUALIFICATION_STAGE %s\n' "$stage"; }
+          trap 'rc=$?; printf "::error::qualification refused stage=%s rc=%s line=%s\n" "$stage" "$rc" "$LINENO" >&2; exit "$rc"' ERR
+
+          # Diagnostics are bounded summaries of public module metadata only,
+          # never entire graphs, local replacement paths, or environment data.
+          summary() {
+            jq -c '
+              def safe: if . == null then null elif type != "string" then "<redacted>"
+                elif test("^[A-Za-z0-9][A-Za-z0-9._+/@-]{0,127}$") then .
+                else "<redacted>" end;
+              def req: {path:(.Path|safe),version:(.Version|safe)};
+              {
+                module:(.Module.Path|safe), go:(.Go|safe), toolchain:(.Toolchain|safe),
+                direct_count:([.Require[]? | select(.Indirect != true)]|length),
+                direct:([.Require[]? | select(.Indirect != true) | req]|sort_by(.path)|.[:8]),
+                replace_count:((.Replace // [])|length),
+                replace:([.Replace[]? | {old:(.Old|req),
+                  new:{path:(if .New.Version == null or .New.Version == "" then "<local redacted>"
+                             else (.New.Path|safe) end),version:(.New.Version|safe)}}]|.[:4]),
+                exclude_count:((.Exclude // [])|length),
+                exclude:([.Exclude[]? | req]|.[:4]),
+                retract_count:((.Retract // [])|length),
+                retract:([.Retract[]? | {low:(.Low|safe),high:(.High|safe)}]|.[:4])
+              }' "$1"
+          }
+          compare_file() {
+            local label="$1" expected="$2" actual="$3"
+            mark "$label"
+            if cmp -s "$expected" "$actual"; then return 0; fi
+            printf '::error::exact file comparison refused: %s\n' "$label" >&2
+            printf 'expected bytes=%s sha256=%s\n' "$(wc -c < "$expected")" "$(sha256sum "$expected" | awk '{print $1}')" >&2
+            printf 'observed bytes=%s sha256=%s\n' "$(wc -c < "$actual")" "$(sha256sum "$actual" | awk '{print $1}')" >&2
+            case "$actual" in
+              go.mod)
+                if go mod edit -json "$expected" > "$scratch/expected-diagnostic.json" &&
+                   go mod edit -json "$actual" > "$scratch/actual-diagnostic.json"; then
+                  printf 'expected requirements: ' >&2
+                  summary "$scratch/expected-diagnostic.json" >&2 || true
+                  printf 'observed requirements: ' >&2
+                  summary "$scratch/actual-diagnostic.json" >&2 || true
+                fi
+                ;;
+              go.sum)
+                printf 'expected lines=%s; observed lines=%s\n' "$(wc -l < "$expected")" "$(wc -l < "$actual")" >&2
+                printf 'observed selected module checksums (bounded):\n' >&2
+                awk '$1=="github.com/GoCodeAlone/workflow" ||
+                     $1=="github.com/GoCodeAlone/workflow-plugin-compute-core" ||
+                     $1=="golang.org/x/sys" {
+                       if (length($2)<=80 && length($3)==47 &&
+                           $2 ~ /^v[0-9A-Za-z.\/-]+$/ && $3 ~ /^h1:[A-Za-z0-9+\/=]+$/ && ++n<=8) print
+                     }' "$actual" >&2 || true
+                ;;
+            esac
+            exit 1
+          }
+
+          mark source-preflight
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_EVENT_NAME" = pull_request
+          test "$GITHUB_REPOSITORY" = GoCodeAlone/workflow-plugin-product-capture
+          test "$GITHUB_HEAD_REF" = qualification/product-capture-workflow-core-v0962-v0121
+          [[ "$PR_HEAD" =~ ^[0-9a-f]{40}$ && "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$BASE"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$TREE"
+          test "$(git hash-object go.mod)" = 84003111b22907595e12bf8156ba86fbb68cb498
+          test "$(git hash-object go.sum)" = 0da8073574fe18a8561c8dadc74f9f6aff1b8512
+          test "$(git hash-object plugin.json)" = da66ed7a66e3ef64ca210f61fe6760a765842d6e
+          test "$(git hash-object plugin.contracts.json)" = f06c1ef1454403078a07345a8f22bd301e5eb2cb
+          test "$(git hash-object internal/provider/browser_profile_lock_unix.go)" = d7d8eff61b7e06191dbd8f922ca9d9939a32f70e
+          test "$(git hash-object internal/plugin/response_binding_test.go)" = 6dfde77d86d3f2ba71bcb961fcd654eb33bdc61d
+          test "$(git hash-object internal/stagingproof/proof_test.go)" = c922b60726078aa616f554a7b7c4973f0b6f0763
+          test "$(go version)" = 'go version go1.27.5 linux/amd64'
+          scratch=$(mktemp -d "$RUNNER_TEMP/pc-pin.XXXXXXXX")
+          out="$RUNNER_TEMP/pc-pin-receipt"
+          test ! -e "$out"
+          mkdir "$out" "$scratch/baseline" "$scratch/candidate" "$scratch/modcache" "$scratch/gocache" "$scratch/gotmp"
+          export GOMODCACHE="$scratch/modcache" GOCACHE="$scratch/gocache" GOTMPDIR="$scratch/gotmp"
+          mark baseline-archive
+          git archive "$BASE" | tar -x -C "$scratch/baseline"
+          git archive "$BASE" | tar -x -C "$scratch/candidate"
+          cp go.mod "$out/baseline.go.mod"
+          cp go.sum "$out/baseline.go.sum"
+
+          # Exact previously sealed source-only HOLD patch (two direct pins
+          # and existing CI/release cache-free validators). It is applied
+          # only to the isolated candidate; this harness never publishes it.
+          printf '%s' 'ZGlmZiAtLWdpdCBhLy5naXRodWIvd29ya2Zsb3dzL2NpLnltbCBiLy5naXRodWIvd29ya2Zsb3dzL2NpLnltbAppbmRleCAzNmMxOWU2MTk0N2U0ODYxZDdjNWJhNjE5MjUyMDNmZmViYWQ2YWRhLi5lYmExZGUxNDNiNGQ1Mzc0MTU4NTQ3NTNmMWFlMDg0NzJhNjg5YmQyIDEwMDY0NAotLS0gYS8uZ2l0aHViL3dvcmtmbG93cy9jaS55bWwKKysrIGIvLmdpdGh1Yi93b3JrZmxvd3MvY2kueW1sCkBAIC0xMDAsNiArMTAwLDcgQEAgam9iczoKICAgICAgICAgICB2MC44OC4zIDAyOTRiMzBhODA1N2FhNTBkNGE1N2ViYzY1MDYzYjI5YTcyMmI5MDI3ZWQ5OWE0NGY2ZjIzNTNhZWNlNmRmMzMKICAgICAgICAgICB2MC45My4xIDQ4MzJhNWU0YjAwNTA5NTYxMjY4YWUxZWM1ODY3Y2MwNDY3MWQ1MzBhZmI1NzVjN2RkNDQ2MmQ1MjM4MzI5Y2UKICAgICAgICAgICB2MC45NS4xIDBjZmU4MWEwMzE2MzE3MWU2OTc5MWI5ZDUyZWYyODM2ZTI3NGQ5ZTBlNzEzZjljNDc2YmQyOTViMDI4MzRiMWMKKyAgICAgICAgICB2MC45Ni4yIGFkNGQ4NGEzMTY2YmU4OWYzODA0MjhkNzU1N2VjODA1OWE4NThhNmMxMjRlY2YwY2FlNDc0ZmVjNGZmZGEwOTMKICAgICAgICAgICBUT09MUwogICAgICAgICAgIGdpdCBkaWZmIC0tZXhpdC1jb2RlIC0tIGdvLm1vZCBnby5zdW0gcGx1Z2luLmpzb24gcGx1Z2luLmNvbnRyYWN0cy5qc29uCiAgICAgICAgICAgdGVzdCAiJGZhaWxlZCIgLWVxIDAKZGlmZiAtLWdpdCBhLy5naXRodWIvd29ya2Zsb3dzL3JlbGVhc2UtY2FuZGlkYXRlLnltbCBiLy5naXRodWIvd29ya2Zsb3dzL3JlbGVhc2UtY2FuZGlkYXRlLnltbAppbmRleCBmNTM2NzhmNTc4NWQxNjcxN2UxYmUxMTI2MmYwOTQxZjA1ZmQzMjFmLi43MzQ3MjA1Yjk2ZDFkMDRkNDQ2Yzg2NWIzOTUzYzJiNjhmZGY2YzQyIDEwMDY0NAotLS0gYS8uZ2l0aHViL3dvcmtmbG93cy9yZWxlYXNlLWNhbmRpZGF0ZS55bWwKKysrIGIvLmdpdGh1Yi93b3JrZmxvd3MvcmVsZWFzZS1jYW5kaWRhdGUueW1sCkBAIC01OSwxNCArNTksMTQgQEAgam9iczoKICAgICAgICAgICAjIGJ5dGVzIGJlZm9yZSBtYWtpbmcgdGhlIGRvd25sb2FkZWQgdG9vbCBleGVjdXRhYmxlIG9yIGludm9raW5nIGl0LgogICAgICAgICAgIGN1cmwgLS1mYWlsIC0tc2lsZW50IC0tc2hvdy1lcnJvciAtLWxvY2F0aW9uIC0tcHJvdG8gJz1odHRwcycgLS1wcm90by1yZWRpciAnPWh0dHBzJyBcCiAgICAgICAgICAgICAtLWNvbm5lY3QtdGltZW91dCAxMCAtLW1heC10aW1lIDEyMCAtLW1heC1maWxlc2l6ZSAxNjAwMDAwMDAgXAotICAgICAgICAgICAgaHR0cHM6Ly9naXRodWIuY29tL0dvQ29kZUFsb25lL3dvcmtmbG93L3JlbGVhc2VzL2Rvd25sb2FkL3YwLjk1LjEvd2ZjdGwtbGludXgtYW1kNjQgXAorICAgICAgICAgICAgaHR0cHM6Ly9naXRodWIuY29tL0dvQ29kZUFsb25lL3dvcmtmbG93L3JlbGVhc2VzL2Rvd25sb2FkL3YwLjk2LjIvd2ZjdGwtbGludXgtYW1kNjQgXAogICAgICAgICAgICAgLW8gIiR3ZmN0bF9iaW4iCiAgICAgICAgICAgdGVzdCAtZiAiJHdmY3RsX2JpbiIKICAgICAgICAgICB0ZXN0ICEgLUwgIiR3ZmN0bF9iaW4iCi0gICAgICAgICAgcHJpbnRmICclcyAgJXNcbicgMGNmZTgxYTAzMTYzMTcxZTY5NzkxYjlkNTJlZjI4MzZlMjc0ZDllMGU3MTNmOWM0NzZiZDI5NWIwMjgzNGIxYyAiJHdmY3RsX2JpbiIgfCBzaGEyNTZzdW0gLWMgLQorICAgICAgICAgIHByaW50ZiAnJXMgICVzXG4nIGFkNGQ4NGEzMTY2YmU4OWYzODA0MjhkNzU1N2VjODA1OWE4NThhNmMxMjRlY2YwY2FlNDc0ZmVjNGZmZGEwOTMgIiR3ZmN0bF9iaW4iIHwgc2hhMjU2c3VtIC1jIC0KICAgICAgICAgICBjaG1vZCA1MDAgIiR3ZmN0bF9iaW4iCiAgICAgICAgICAgdGVzdCAteCAiJHdmY3RsX2JpbiIKLSAgICAgICAgICB0ZXN0ICIkKFdGQ1RMX05PX1VQREFURV9DSEVDSz0xICIkd2ZjdGxfYmluIiB2ZXJzaW9uIDI+JjEpIiA9IHYwLjk1LjEKKyAgICAgICAgICB0ZXN0ICIkKFdGQ1RMX05PX1VQREFURV9DSEVDSz0xICIkd2ZjdGxfYmluIiB2ZXJzaW9uIDI+JjEpIiA9IHYwLjk2LjIKICAgICAgICAgICAjIFRoZXNlIGFyZSB0aGUgc2FtZSBjaGVjay1vbmx5IHB1YmxpY2F0aW9uIGNvbW1hbmRzIGFzIEdvUmVsZWFzZXIncwogICAgICAgICAgICMgYmVmb3JlIGhvb2tzLiBUaGUgaW50ZW5kZWQgZnV0dXJlIHRhZyBpcyBleHBsaWNpdCwgbm90IGluZmVycmVkCiAgICAgICAgICAgIyBmcm9tIHBsdWdpbi5qc29uOyBzdGFsZSBzb3VyY2UgbWV0YWRhdGEgbXVzdCBmYWlsIGJlZm9yZSB0YWdnaW5nLgpkaWZmIC0tZ2l0IGEvLmdpdGh1Yi93b3JrZmxvd3MvcmVsZWFzZS55bWwgYi8uZ2l0aHViL3dvcmtmbG93cy9yZWxlYXNlLnltbAppbmRleCBjN2EyOTgwMGFhZTMyZGM1ZTc1ZDA2MjI0ZjlkOTU3M2VmMzQ5YzdmLi45ZGQ5ZGI3NWUxYWYyZmVjZjc1NjRjZDg1OWRkNTZiMjYzM2MxN2ZhIDEwMDY0NAotLS0gYS8uZ2l0aHViL3dvcmtmbG93cy9yZWxlYXNlLnltbAorKysgYi8uZ2l0aHViL3dvcmtmbG93cy9yZWxlYXNlLnltbApAQCAtMjYsMjQgKzI2LDEzIEBAIGpvYnM6CiAgICAgICAgICAgZ2l0IGNvbmZpZyAtLWdsb2JhbCB1cmwuImh0dHBzOi8veC1hY2Nlc3MtdG9rZW46JHtSRUxFQVNFU19UT0tFTn1AZ2l0aHViLmNvbS9Hb0NvZGVBbG9uZS8iLmluc3RlYWRPZiAiaHR0cHM6Ly9naXRodWIuY29tL0dvQ29kZUFsb25lLyIKICAgICAgICAgICBnbyBlbnYgLXcgR09QUklWQVRFPWdpdGh1Yi5jb20vR29Db2RlQWxvbmUvKgogICAgICAgICAgIGdvIGVudiAtdyBHT05PU1VNREI9Z2l0aHViLmNvbS9Hb0NvZGVBbG9uZS8qCi0gICAgICAtIG5hbWU6IEluc3RhbGwgd2ZjdGwgdjAuOTUuMQotICAgICAgICBlbnY6Ci0gICAgICAgICAgR0hfVE9LRU46ICR7eyBzZWNyZXRzLlJFTEVBU0VTX1RPS0VOIHx8IGdpdGh1Yi50b2tlbiB9fQotICAgICAgICAgIFdGQ1RMX1ZFUlNJT046IHYwLjk1LjEKLSAgICAgICAgcnVuOiB8Ci0gICAgICAgICAgc2V0IC1ldW8gcGlwZWZhaWwKLSAgICAgICAgICBydW5uZXJfYXJjaD0kKHVuYW1lIC1tIHwgc2VkICdzL3g4Nl82NC9hbWQ2NC87cy9hYXJjaDY0L2FybTY0LycpCi0gICAgICAgICAgYXNzZXQ9IndmY3RsLWxpbnV4LSR7cnVubmVyX2FyY2h9IgotICAgICAgICAgIGRvd25sb2FkX2Rpcj0iJChta3RlbXAgLWQpIgotICAgICAgICAgIGdoIHJlbGVhc2UgZG93bmxvYWQgIiR7V0ZDVExfVkVSU0lPTn0iIFwKLSAgICAgICAgICAgIC0tcmVwbyBHb0NvZGVBbG9uZS93b3JrZmxvdyBcCi0gICAgICAgICAgICAtLXBhdHRlcm4gIiR7YXNzZXR9IiBcCi0gICAgICAgICAgICAtLXBhdHRlcm4gY2hlY2tzdW1zLnR4dCBcCi0gICAgICAgICAgICAtLWRpciAiJHtkb3dubG9hZF9kaXJ9IgotICAgICAgICAgIChjZCAiJHtkb3dubG9hZF9kaXJ9IiAmJiBncmVwICIgICR7YXNzZXR9JCIgY2hlY2tzdW1zLnR4dCB8IHNoYTI1NnN1bSAtYyAtKQotICAgICAgICAgIG1rZGlyIC1wICIke1JVTk5FUl9URU1QfS93ZmN0bC1iaW4iCi0gICAgICAgICAgaW5zdGFsbCAtbSAwNzU1ICIke2Rvd25sb2FkX2Rpcn0vJHthc3NldH0iICIke1JVTk5FUl9URU1QfS93ZmN0bC1iaW4vd2ZjdGwiCi0gICAgICAgICAgZWNobyAiJHtSVU5ORVJfVEVNUH0vd2ZjdGwtYmluIiA+PiAiJEdJVEhVQl9QQVRIIgorICAgICAgLSB1c2VzOiBHb0NvZGVBbG9uZS9zZXR1cC13ZmN0bEAyZTA5MTVjYzUyZGMwNTBiZDAwNGRkMjExNmVlMTUxZjVjMjQzZGU3ICMgdjEuMy4wCisgICAgICAgIHdpdGg6CisgICAgICAgICAgdmVyc2lvbjogdjAuOTYuMgorICAgICAgICAgIGluc3RhbGwtZGlyOiAke3sgcnVubmVyLnRlbXAgfX0vd2ZjdGwtYmluCisgICAgICAgICAgZXhwZWN0ZWQtc2hhMjU2OiBhZDRkODRhMzE2NmJlODlmMzgwNDI4ZDc1NTdlYzgwNTlhODU4YTZjMTI0ZWNmMGNhZTQ3NGZlYzRmZmRhMDkzCisgICAgICAgICAgdXNlLWNhY2hlOiAnZmFsc2UnCisgICAgICAgICAgc2tpcC11cGRhdGU6IHRydWUKICAgICAgIC0gdXNlczogZ29yZWxlYXNlci9nb3JlbGVhc2VyLWFjdGlvbkA1ZGFmMWU5MTVhNWYwYWYwMWRkYmNkODlhNDNiODA2MWZmNGYxYTg5ICMgdjcuMi4yCiAgICAgICAgIHdpdGg6CiAgICAgICAgICAgZGlzdHJpYnV0aW9uOiBnb3JlbGVhc2VyCmRpZmYgLS1naXQgYS9nby5tb2QgYi9nby5tb2QKaW5kZXggODQwMDMxMTFiMjI5MDc1OTVlMTJiZjgxNTZiYTg2ZmJiNjhjYjQ5OC4uZDUyMzUzYTMwNzE0ZDYwY2RkN2E0MjI1M2FkMmU5YmQ1YzM5OGQyNSAxMDA2NDQKLS0tIGEvZ28ubW9kCisrKyBiL2dvLm1vZApAQCAtNCw4ICs0LDggQEAgZ28gMS4yNy41CiAKIHJlcXVpcmUgKAogCWdpdGh1Yi5jb20vR29Db2RlQWxvbmUvZ28tcGx1Z2luIHYxLjguMAotCWdpdGh1Yi5jb20vR29Db2RlQWxvbmUvd29ya2Zsb3cgdjAuOTUuMQotCWdpdGh1Yi5jb20vR29Db2RlQWxvbmUvd29ya2Zsb3ctcGx1Z2luLWNvbXB1dGUtY29yZSB2MC45LjQKKwlnaXRodWIuY29tL0dvQ29kZUFsb25lL3dvcmtmbG93IHYwLjk2LjIKKwlnaXRodWIuY29tL0dvQ29kZUFsb25lL3dvcmtmbG93LXBsdWdpbi1jb21wdXRlLWNvcmUgdjAuMTIuMQogCWdpdGh1Yi5jb20vc2FudGhvc2gtdGVrdXJpL2pzb25zY2hlbWEvdjYgdjYuMC4zCiAJZ29sYW5nLm9yZy94L21vZCB2MC40Mi4wCiAJZ29sYW5nLm9yZy94L25ldCB2MC42NC4wCmRpZmYgLS1naXQgYS9pbnRlcm5hbC9wbHVnaW4vcmVzcG9uc2VfYmluZGluZ190ZXN0LmdvIGIvaW50ZXJuYWwvcGx1Z2luL3Jlc3BvbnNlX2JpbmRpbmdfdGVzdC5nbwppbmRleCA2ZGZkZTc3ZDg2ZDNmMmJhNzFiY2I5NjFmY2Q2NTRlYjMzYmRjNjFkLi40M2U5Zjg0OTVlYWEyY2Q1OTI5NTc2Y2NmM2I0NTkwM2M2ZTI4ZWIyIDEwMDY0NAotLS0gYS9pbnRlcm5hbC9wbHVnaW4vcmVzcG9uc2VfYmluZGluZ190ZXN0LmdvCisrKyBiL2ludGVybmFsL3BsdWdpbi9yZXNwb25zZV9iaW5kaW5nX3Rlc3QuZ28KQEAgLTU2LDYgKzU2LDggQEAgdHlwZSBiaW5kaW5nQ2FzZSBzdHJ1Y3QgewogCXByb29mRnJvbVNuYXBzaG90IGJvb2wKIAltdXRhdGVTbmFwc2hvdCAgICBmdW5jKCpwcm90b2NvbC5UYXNrKQogCW11dGF0ZVByb29mICAgICAgIGZ1bmMoKnByb3RvY29sLlByb29mUmVjZWlwdCkKKwlhY2tGYWlsdXJlICAgICAgICBzdHJpbmcKKwlwcm9vZkF0dGVtcHQgICAgICBzdHJpbmcKIAl3YW50UmVmdXNhbCAgICAgICBib29sCiAJYWxsb3dNaXNzaW5nUHJvb2YgYm9vbAogCW5vUHJvb2ZSZWFkICAgICAgIGJvb2wKQEAgLTYzLDcgKzY1LDE0IEBAIHR5cGUgYmluZGluZ0Nhc2Ugc3RydWN0IHsKIAogZnVuYyBiaW5kaW5nQ2FzZXMoKSBbXWJpbmRpbmdDYXNlIHsKIAlyZXR1cm4gW11iaW5kaW5nQ2FzZXsKLQkJe25hbWU6ICJ2YWxpZCJ9LAorCQl7bmFtZTogInZhbGlkIn0sIC8vIEV4aXN0aW5nIGxlZ2FjeSByZWNlaXB0IG9taXRzIHRoZSBvcHRpb25hbCBhdHRlbXB0IElELgorCQl7bmFtZTogInZhbGlkLW9wdGlvbmFsLWF0dGVtcHQtaWQiLCBwcm9vZkF0dGVtcHQ6IHN0cmluZ3MuUmVwZWF0KCJhIiwgNjQpfSwKKwkJe25hbWU6ICJpbnZhbGlkLWF0dGVtcHQtaWQiLCBwcm9vZkF0dGVtcHQ6ICJub3QtYW4tYXR0ZW1wdCIsIHdhbnRSZWZ1c2FsOiB0cnVlfSwKKwkJe25hbWU6ICJpbnZhbGlkLWFjay1zdGF0dXMiLCBtdXRhdGVBY2s6IGZ1bmModCAqcHJvdG9jb2wuVGFzaykgeyB0LlN0YXR1cyA9ICIiIH0sIHdhbnRSZWZ1c2FsOiB0cnVlLCBub1Byb29mUmVhZDogdHJ1ZX0sCisJCXtuYW1lOiAiZHVwbGljYXRlLWFjay1vYmplY3QiLCBhY2tGYWlsdXJlOiAiZHVwbGljYXRlIiwgd2FudFJlZnVzYWw6IHRydWUsIG5vUHJvb2ZSZWFkOiB0cnVlfSwKKwkJe25hbWU6ICJyZWRpcmVjdC1hY2stb25lLXNob3QiLCBhY2tGYWlsdXJlOiAicmVkaXJlY3QiLCB3YW50UmVmdXNhbDogdHJ1ZSwgbm9Qcm9vZlJlYWQ6IHRydWV9LAorCQl7bmFtZTogImFkdmVydGlzZWQtbGVuZ3RoLWFjay1vbmUtc2hvdCIsIGFja0ZhaWx1cmU6ICJhZHZlcnRpc2VkLWxlbmd0aCIsIHdhbnRSZWZ1c2FsOiB0cnVlLCBub1Byb29mUmVhZDogdHJ1ZX0sCisJCXtuYW1lOiAidW5hdmFpbGFibGUtYWNrLW9uZS1zaG90IiwgYWNrRmFpbHVyZTogInVuYXZhaWxhYmxlIiwgd2FudFJlZnVzYWw6IHRydWUsIG5vUHJvb2ZSZWFkOiB0cnVlfSwKIAkJe25hbWU6ICJ2YWxpZC1zZXJ2ZXItbm9ybWFsaXplZC1hY2siLCBub3JtYWxpemVBY2s6IHRydWV9LAogCQl7bmFtZTogInN0YWxlLWFjay1yZXF1ZXN0ZWQtYXQiLCBtdXRhdGVBY2s6IGZ1bmModCAqcHJvdG9jb2wuVGFzaykgeyB0LlJlcXVlc3RlZEF0ID0gdC5SZXF1ZXN0ZWRBdC5BZGQoLXRpbWUuSG91cikgfSwgd2FudFJlZnVzYWw6IHRydWUsIG5vUHJvb2ZSZWFkOiB0cnVlfSwKIAkJe25hbWU6ICJzdGFsZS1hY2stc2lnbmF0dXJlIiwgbXV0YXRlQWNrOiBmdW5jKHQgKnByb3RvY29sLlRhc2spIHsgdC5TaWduYXR1cmUuVmFsdWUgPSAib2xkLXNpZ25hdHVyZSIgfSwgd2FudFJlZnVzYWw6IHRydWUsIG5vUHJvb2ZSZWFkOiB0cnVlfSwKQEAgLTEwNywxNyArMTE2LDIyIEBAIGZ1bmMgYmluZGluZ0Nhc2VzKCkgW11iaW5kaW5nQ2FzZSB7CiAJfQogfQogCi1mdW5jIGJpbmRpbmdGaXh0dXJlKHQgKnRlc3RpbmcuVCwgdGMgYmluZGluZ0Nhc2UpIChtYXBbc3RyaW5nXWFueSwgZnVuYygpIGludCkgewordHlwZSBiaW5kaW5nUmVhZHMgc3RydWN0IHsKKwlzdWJtaXRzLCBzbmFwc2hvdHMsIHByb29mcywgcmVkaXJlY3RzIGludAorfQorCitmdW5jIGJpbmRpbmdGaXh0dXJlKHQgKnRlc3RpbmcuVCwgdGMgYmluZGluZ0Nhc2UpIChtYXBbc3RyaW5nXWFueSwgZnVuYygpIGJpbmRpbmdSZWFkcykgewogCXQuSGVscGVyKCkKIAl2YXIgbXUgc3luYy5NdXRleAogCXZhciBzdWJtaXR0ZWQsIGNhbm9uaWNhbCwgb2JzZXJ2ZWQgcHJvdG9jb2wuVGFzawotCXZhciBwcm9vZlJlYWRzIGludAorCXZhciByZWFkcyBiaW5kaW5nUmVhZHMKIAlzZXJ2ZXIgOj0gaHR0cHRlc3QuTmV3U2VydmVyKGh0dHAuSGFuZGxlckZ1bmMoZnVuYyh3IGh0dHAuUmVzcG9uc2VXcml0ZXIsIHIgKmh0dHAuUmVxdWVzdCkgewogCQltdS5Mb2NrKCkKIAkJZGVmZXIgbXUuVW5sb2NrKCkKIAkJdy5IZWFkZXIoKS5TZXQoIkNvbnRlbnQtVHlwZSIsICJhcHBsaWNhdGlvbi9qc29uIikKIAkJc3dpdGNoIHsKIAkJY2FzZSByLk1ldGhvZCA9PSBodHRwLk1ldGhvZFBvc3QgJiYgci5VUkwuUGF0aCA9PSAiL3YxL3Rhc2tzIjoKKwkJCXJlYWRzLnN1Ym1pdHMrKwogCQkJaWYgZXJyIDo9IGpzb24uTmV3RGVjb2RlcihyLkJvZHkpLkRlY29kZSgmc3VibWl0dGVkKTsgZXJyICE9IG5pbCB7CiAJCQkJdC5FcnJvcihlcnIpCiAJCQkJaHR0cC5FcnJvcih3LCAiYmFkIGZpeHR1cmUiLCA0MDApCkBAIC0xMzYsOSArMTUwLDM1IEBAIGZ1bmMgYmluZGluZ0ZpeHR1cmUodCAqdGVzdGluZy5ULCB0YyBiaW5kaW5nQ2FzZSkgKG1hcFtzdHJpbmddYW55LCBmdW5jKCkgaW50KSB7CiAJCQkJdGMubXV0YXRlQWNrKCZhY2spCiAJCQl9CiAJCQljYW5vbmljYWwgPSBhY2sKKwkJCXN3aXRjaCB0Yy5hY2tGYWlsdXJlIHsKKwkJCWNhc2UgInJlZGlyZWN0IjoKKwkJCQkvLyBBIDMwNyBjYW4gcmVwbGF5IHRoZSBvcmlnaW5hbCByZXF1ZXN0IGJvZHkuIFRoZSByZWRpcmVjdAorCQkJCS8vIHRhcmdldCBiZWxvdyBpcyBkZWxpYmVyYXRlbHkgb2JzZXJ2YWJsZSBhbmQgbmV2ZXIgdHJ1c3RlZC4KKwkJCQlodHRwLlJlZGlyZWN0KHcsIHIsICIvcmVkaXJlY3QtdGFyZ2V0IiwgaHR0cC5TdGF0dXNUZW1wb3JhcnlSZWRpcmVjdCkKKwkJCQlyZXR1cm4KKwkJCWNhc2UgInVuYXZhaWxhYmxlIjoKKwkJCQlodHRwLkVycm9yKHcsICJmaXh0dXJlIHVuYXZhaWxhYmxlIiwgaHR0cC5TdGF0dXNTZXJ2aWNlVW5hdmFpbGFibGUpCisJCQkJcmV0dXJuCisJCQljYXNlICJkdXBsaWNhdGUiOgorCQkJCXBheWxvYWQsIGVyciA6PSBqc29uLk1hcnNoYWwoYWNrKQorCQkJCWlmIGVyciAhPSBuaWwgeworCQkJCQl0LkVycm9yKGVycikKKwkJCQkJaHR0cC5FcnJvcih3LCAiYmFkIGZpeHR1cmUiLCBodHRwLlN0YXR1c0ludGVybmFsU2VydmVyRXJyb3IpCisJCQkJCXJldHVybgorCQkJCX0KKwkJCQl3LldyaXRlSGVhZGVyKGh0dHAuU3RhdHVzQ3JlYXRlZCkKKwkJCQlfLCBfID0gdy5Xcml0ZShbXWJ5dGUoYHsidGFzayI6YCArIHN0cmluZyhwYXlsb2FkKSArIGAsInRhc2siOmAgKyBzdHJpbmcocGF5bG9hZCkgKyBgfWApKQorCQkJCXJldHVybgorCQkJY2FzZSAiYWR2ZXJ0aXNlZC1sZW5ndGgiOgorCQkJCS8vIEFkdmVydGlzZSBtb3JlIHRoYW4gQ29yZSdzIGRlZmF1bHQgMzIgTWlCIGNlaWxpbmcgd2l0aG91dAorCQkJCS8vIGFsbG9jYXRpbmcgb3Igc2VuZGluZyBhIGxhcmdlIHJlc3BvbnNlIGluIGVhY2ggcGFyaXR5IGNhc2UuCisJCQkJLy8gVGhpcyBjaGVja3MgdGhlIGhlYWRlciBwcmVmbGlnaHQgb25seTsgQ29yZSBjb3ZlcnMgYWN0dWFsIHN0cmVhbWVkIGJvdW5kcy4KKwkJCQl3LkhlYWRlcigpLlNldCgiQ29udGVudC1MZW5ndGgiLCAiMzM1NTQ0MzMiKQorCQkJfQogCQkJdy5Xcml0ZUhlYWRlcihodHRwLlN0YXR1c0NyZWF0ZWQpCiAJCQlfID0ganNvbi5OZXdFbmNvZGVyKHcpLkVuY29kZShtYXBbc3RyaW5nXWFueXsidGFzayI6IGFja30pCiAJCWNhc2Ugci5NZXRob2QgPT0gaHR0cC5NZXRob2RHZXQgJiYgci5VUkwuUGF0aCA9PSAiL3YxL3Rhc2tzIjoKKwkJCXJlYWRzLnNuYXBzaG90cysrCiAJCQkvLyBEZWVwbHkgZGV0YWNoIG11dGFibGUgcHJvdmlkZXIgZmllbGRzIGZyb20gdGhlIGV4YWN0IHN1Ym1pdHRlZCB0YXNrLgogCQkJcGF5bG9hZCwgXyA6PSBqc29uLk1hcnNoYWwoY2Fub25pY2FsKQogCQkJdmFyIHNuYXBzaG90IHByb3RvY29sLlRhc2sKQEAgLTE1NCw3ICsxOTQsMTIgQEAgZnVuYyBiaW5kaW5nRml4dHVyZSh0ICp0ZXN0aW5nLlQsIHRjIGJpbmRpbmdDYXNlKSAobWFwW3N0cmluZ11hbnksIGZ1bmMoKSBpbnQpIHsKIAkJCW9ic2VydmVkID0gc25hcHNob3QKIAkJCV8gPSBqc29uLk5ld0VuY29kZXIodykuRW5jb2RlKG1hcFtzdHJpbmddYW55eyJ0YXNrcyI6IFtdcHJvdG9jb2wuVGFza3tzbmFwc2hvdH0sICJzdGFsbHMiOiBbXWFueXt9fSkKIAkJY2FzZSByLk1ldGhvZCA9PSBodHRwLk1ldGhvZEdldCAmJiByLlVSTC5QYXRoID09ICIvdjEvcHJvb2ZzIjoKLQkJCXByb29mUmVhZHMrKworCQkJcmVhZHMucHJvb2ZzKysKKwkJCWlmIHRjLnByb29mQXR0ZW1wdCAhPSAiIiAmJiByLkhlYWRlci5HZXQoIlgtV29ya2Zsb3ctQ29tcHV0ZS1MZWFzZS1BdHRlbXB0LUJpbmRpbmciKSAhPSAidjEiIHsKKwkJCQl0LkVycm9yKCJhdHRlbXB0LWF3YXJlIHByb29mIHJlYWQgZGlkIG5vdCBuZWdvdGlhdGUgdGhlIHdpcmUgdmVyc2lvbiIpCisJCQkJaHR0cC5FcnJvcih3LCAiYmFkIGZpeHR1cmUiLCBodHRwLlN0YXR1c0JhZFJlcXVlc3QpCisJCQkJcmV0dXJuCisJCQl9CiAJCQlpZiB0Yy5hbGxvd01pc3NpbmdQcm9vZiB7CiAJCQkJXyA9IGpzb24uTmV3RW5jb2Rlcih3KS5FbmNvZGUobWFwW3N0cmluZ11hbnl7InByb29mcyI6IFtdcHJvdG9jb2wuUHJvb2ZSZWNlaXB0e319KQogCQkJCXJldHVybgpAQCAtMTcwLDcgKzIxNSw0MCBAQCBmdW5jIGJpbmRpbmdGaXh0dXJlKHQgKnRlc3RpbmcuVCwgdGMgYmluZGluZ0Nhc2UpIChtYXBbc3RyaW5nXWFueSwgZnVuYygpIGludCkgewogCQkJCQlwcm9vZi5BZ2VudFNpZ25hdHVyZSA9IHByb3RvY29sLlNvZnR3YXJlQWdlbnRQcm9vZlNpZ25hdHVyZShwcm9vZikKIAkJCQl9CiAJCQl9CisJCQlpZiB0Yy5wcm9vZkF0dGVtcHQgIT0gIiIgeworCQkJCS8vIFN1cHBseSB0aGUgb3B0aW9uYWwgSUQgb24gdGhlIHdpcmUuIERlY29kZSBpdCBpbnRvIHRoZQorCQkJCS8vIGRlcGVuZGVuY3kncyByZWNlaXB0IHR5cGUgYmVmb3JlIHNpZ25pbmcsIHNvIHRoZSB1cGdyYWRlZAorCQkJCS8vIENvcmUgaW5jbHVkZXMgdGhlIGZpZWxkIGluIHRoZSBzeW50aGV0aWMgc2lnbmF0dXJlLiBUaGlzIGlzCisJCQkJLy8gYW4gb2JzZXJ2ZWQgcmVjZWlwdCwgbm90IGhvc3Qtc2lkZSBhdHRlbXB0IGF1dGhvcml0eS4KKwkJCQlwYXlsb2FkLCBlcnIgOj0ganNvbi5NYXJzaGFsKHByb29mKQorCQkJCWlmIGVyciAhPSBuaWwgeworCQkJCQl0LkVycm9yKGVycikKKwkJCQkJcmV0dXJuCisJCQkJfQorCQkJCXZhciB3aXJlIG1hcFtzdHJpbmddanNvbi5SYXdNZXNzYWdlCisJCQkJaWYgZXJyIDo9IGpzb24uVW5tYXJzaGFsKHBheWxvYWQsICZ3aXJlKTsgZXJyICE9IG5pbCB7CisJCQkJCXQuRXJyb3IoZXJyKQorCQkJCQlyZXR1cm4KKwkJCQl9CisJCQkJd2lyZVsibGVhc2VfYXR0ZW1wdF9pZCJdLCBfID0ganNvbi5NYXJzaGFsKHRjLnByb29mQXR0ZW1wdCkKKwkJCQlwYXlsb2FkLCBlcnIgPSBqc29uLk1hcnNoYWwod2lyZSkKKwkJCQlpZiBlcnIgIT0gbmlsIHsKKwkJCQkJdC5FcnJvcihlcnIpCisJCQkJCXJldHVybgorCQkJCX0KKwkJCQlpZiBlcnIgOj0ganNvbi5Vbm1hcnNoYWwocGF5bG9hZCwgJnByb29mKTsgZXJyICE9IG5pbCB7CisJCQkJCXQuRXJyb3IoZXJyKQorCQkJCQlyZXR1cm4KKwkJCQl9CisJCQkJd2lyZVsiYWdlbnRfc2lnbmF0dXJlIl0sIF8gPSBqc29uLk1hcnNoYWwocHJvdG9jb2wuU29mdHdhcmVBZ2VudFByb29mU2lnbmF0dXJlKHByb29mKSkKKwkJCQlfID0ganNvbi5OZXdFbmNvZGVyKHcpLkVuY29kZShtYXBbc3RyaW5nXWFueXsicHJvb2ZzIjogW11tYXBbc3RyaW5nXWpzb24uUmF3TWVzc2FnZXt3aXJlfX0pCisJCQkJcmV0dXJuCisJCQl9CiAJCQlfID0ganNvbi5OZXdFbmNvZGVyKHcpLkVuY29kZShtYXBbc3RyaW5nXWFueXsicHJvb2ZzIjogW11wcm90b2NvbC5Qcm9vZlJlY2VpcHR7cHJvb2Z9fSkKKwkJY2FzZSByLlVSTC5QYXRoID09ICIvcmVkaXJlY3QtdGFyZ2V0IjoKKwkJCXJlYWRzLnJlZGlyZWN0cysrCisJCQl3LldyaXRlSGVhZGVyKGh0dHAuU3RhdHVzQ3JlYXRlZCkKKwkJCV8gPSBqc29uLk5ld0VuY29kZXIodykuRW5jb2RlKG1hcFtzdHJpbmddYW55eyJ0YXNrIjogY2Fub25pY2FsfSkKIAkJZGVmYXVsdDoKIAkJCXQuRXJyb3JmKCJ1bmV4cGVjdGVkIGZpeHR1cmUgcmVxdWVzdDogJXMgJXMiLCByLk1ldGhvZCwgci5VUkwuUGF0aCkKIAkJCWh0dHAuTm90Rm91bmQodywgcikKQEAgLTE4NCwyOCArMjYyLDM3IEBAIGZ1bmMgYmluZGluZ0ZpeHR1cmUodCAqdGVzdGluZy5ULCB0YyBiaW5kaW5nQ2FzZSkgKG1hcFtzdHJpbmddYW55LCBmdW5jKCkgaW50KSB7CiAJY2ZnWyJpZCJdID0gInNoYXJlZC10YXNrLWlkIgogCWNmZ1sicG9sbF9pbnRlcnZhbCJdID0gIjFtcyIKIAljZmdbIndhaXRfdGltZW91dCJdID0gIjEwMG1zIgotCXJldHVybiBjZmcsIGZ1bmMoKSBpbnQgeyBtdS5Mb2NrKCk7IGRlZmVyIG11LlVubG9jaygpOyByZXR1cm4gcHJvb2ZSZWFkcyB9CisJcmV0dXJuIGNmZywgZnVuYygpIGJpbmRpbmdSZWFkcyB7IG11LkxvY2soKTsgZGVmZXIgbXUuVW5sb2NrKCk7IHJldHVybiByZWFkcyB9CiB9CiAKLWZ1bmMgcmVxdWlyZUJpbmRpbmdSZXN1bHQodCAqdGVzdGluZy5ULCB0YyBiaW5kaW5nQ2FzZSwgcmVzdWx0ICpzZGsuU3RlcFJlc3VsdCwgcmVhZHMgaW50KSB7CitmdW5jIHJlcXVpcmVCaW5kaW5nUmVzdWx0KHQgKnRlc3RpbmcuVCwgdGMgYmluZGluZ0Nhc2UsIHJlc3VsdCAqc2RrLlN0ZXBSZXN1bHQsIHJlYWRzIGJpbmRpbmdSZWFkcykgewogCXQuSGVscGVyKCkKKwlpZiByZWFkcy5zdWJtaXRzICE9IDEgfHwgcmVhZHMucmVkaXJlY3RzICE9IDAgeworCQl0LkZhdGFsZigic3VibWlzc2lvbiByZXBlYXRlZCBvciByZWRpcmVjdGVkOiAlK3YiLCByZWFkcykKKwl9CisJaWYgKHRjLmFja0ZhaWx1cmUgIT0gIiIgfHwgdGMubXV0YXRlQWNrICE9IG5pbCkgJiYgKHJlYWRzLnNuYXBzaG90cyAhPSAwIHx8IHJlYWRzLnByb29mcyAhPSAwKSB7CisJCXQuRmF0YWxmKCJ1bnF1YWxpZmllZCBhY2tub3dsZWRnZW1lbnQgY2F1c2VkIGRvd25zdHJlYW0gcmVhZHM6ICUrdiIsIHJlYWRzKQorCX0KIAlpZiB0Yy53YW50UmVmdXNhbCB7CiAJCWlmICFyZXN1bHQuU3RvcFBpcGVsaW5lIHx8IHJlc3VsdC5PdXRwdXRbImVycm9yIl0gPT0gbmlsIHx8IHJlc3VsdC5PdXRwdXRbInRpdGxlIl0gIT0gbmlsIHx8IHJlc3VsdC5PdXRwdXRbInJlc3VsdF9wcmV2aWV3Il0gIT0gbmlsIHsKIAkJCXQuRmF0YWxmKCJjcm9zcy1zY29wZSBvciB1bnF1YWxpZmllZCByZWNlaXB0IGFjY2VwdGVkL2V4cG9zZWQ6ICUrdiIsIHJlc3VsdC5PdXRwdXQpCiAJCX0KLQkJaWYgdGMubm9Qcm9vZlJlYWQgJiYgcmVhZHMgIT0gMCB7Ci0JCQl0LkZhdGFsZigidW5ib3VuZCB0YXNrIGNhdXNlZCAlZCBwcm9vZiByZWFkcyIsIHJlYWRzKQorCQlpZiB0Yy5hY2tGYWlsdXJlID09ICJhZHZlcnRpc2VkLWxlbmd0aCIgJiYgcmVzdWx0Lk91dHB1dFsiZXJyb3IiXSAhPSAiSlNPTiByZXNwb25zZSBleGNlZWRzIGNvbmZpZ3VyZWQgYnl0ZSBsaW1pdCIgeworCQkJdC5GYXRhbGYoImFkdmVydGlzZWQtbGVuZ3RoIHJlZnVzYWwgbXVzdCBvY2N1ciBhdCBDb3JlJ3MgaGVhZGVyIHByZWZsaWdodCwgbm90IGFuIHVuZXhwZWN0ZWQgRU9GOiAldiIsIHJlc3VsdC5PdXRwdXRbImVycm9yIl0pCisJCX0KKwkJaWYgdGMubm9Qcm9vZlJlYWQgJiYgcmVhZHMucHJvb2ZzICE9IDAgeworCQkJdC5GYXRhbGYoInVuYm91bmQgdGFzayBjYXVzZWQgJWQgcHJvb2YgcmVhZHMiLCByZWFkcy5wcm9vZnMpCiAJCX0KIAkJcmV0dXJuCiAJfQogCWlmIHRjLmFsbG93TWlzc2luZ1Byb29mIHsKLQkJaWYgcmVzdWx0LlN0b3BQaXBlbGluZSB8fCByZXN1bHQuT3V0cHV0WyJzdGF0dXMiXSAhPSAic3VjY2VlZGVkIiB8fCByZXN1bHQuT3V0cHV0WyJyZXN1bHRfcHJldmlldyJdICE9IG5pbCB8fCByZWFkcyAhPSAxIHsKLQkJCXQuRmF0YWxmKCJvcHRpb25hbCBwcm9vZiBiZWhhdmlvciBjaGFuZ2VkOiAlK3YgcmVhZHM9JWQiLCByZXN1bHQuT3V0cHV0LCByZWFkcykKKwkJaWYgcmVzdWx0LlN0b3BQaXBlbGluZSB8fCByZXN1bHQuT3V0cHV0WyJzdGF0dXMiXSAhPSAic3VjY2VlZGVkIiB8fCByZXN1bHQuT3V0cHV0WyJyZXN1bHRfcHJldmlldyJdICE9IG5pbCB8fCByZWFkcy5wcm9vZnMgIT0gMSB7CisJCQl0LkZhdGFsZigib3B0aW9uYWwgcHJvb2YgYmVoYXZpb3IgY2hhbmdlZDogJSt2IHJlYWRzPSVkIiwgcmVzdWx0Lk91dHB1dCwgcmVhZHMucHJvb2ZzKQogCQl9CiAJCXJldHVybgogCX0KLQlpZiByZXN1bHQuU3RvcFBpcGVsaW5lIHx8IHJlc3VsdC5PdXRwdXRbInRpdGxlIl0gIT0gInN5bnRoZXRpYyBzY29wZWQgcmVzdWx0IiB8fCByZXN1bHQuT3V0cHV0WyJyZXF1aXJlc191c2VyX2NvbmZpcm1hdGlvbiJdICE9IGZhbHNlIHx8IHJlYWRzICE9IDEgewotCQl0LkZhdGFsZigidmFsaWQgYm91bmQgcmVjZWlwdCBjaGFuZ2VkOiAlK3YgcmVhZHM9JWQiLCByZXN1bHQuT3V0cHV0LCByZWFkcykKKwlpZiByZXN1bHQuU3RvcFBpcGVsaW5lIHx8IHJlc3VsdC5PdXRwdXRbInRpdGxlIl0gIT0gInN5bnRoZXRpYyBzY29wZWQgcmVzdWx0IiB8fCByZXN1bHQuT3V0cHV0WyJyZXF1aXJlc191c2VyX2NvbmZpcm1hdGlvbiJdICE9IGZhbHNlIHx8IHJlYWRzLnByb29mcyAhPSAxIHsKKwkJdC5GYXRhbGYoInZhbGlkIGJvdW5kIHJlY2VpcHQgY2hhbmdlZDogJSt2IHJlYWRzPSVkIiwgcmVzdWx0Lk91dHB1dCwgcmVhZHMucHJvb2ZzKQogCX0KIH0KIApkaWZmIC0tZ2l0IGEvaW50ZXJuYWwvc3RhZ2luZ3Byb29mL3Byb29mX3Rlc3QuZ28gYi9pbnRlcm5hbC9zdGFnaW5ncHJvb2YvcHJvb2ZfdGVzdC5nbwppbmRleCBjOTIyYjYwNzI2MDc4YWE2MTZmNTU0YTdiN2M0OTczZjBiNmYwNzYzLi44YjFlZjk5ODQ1MjcyOGNjZDZmZDY4OTUwNzA2MWY5MTliNDM0ZmM5IDEwMDY0NAotLS0gYS9pbnRlcm5hbC9zdGFnaW5ncHJvb2YvcHJvb2ZfdGVzdC5nbworKysgYi9pbnRlcm5hbC9zdGFnaW5ncHJvb2YvcHJvb2ZfdGVzdC5nbwpAQCAtMTEyNiw2ICsxMTI2LDMyIEBAIGZ1bmMgVGVzdFJ1blJlamVjdHNNaXNtYXRjaGVkU3VibWl0dGVkVGFza0ZpZWxkcyh0ICp0ZXN0aW5nLlQpIHsKIAl9CiB9CiAKKy8vIEEgc3VibWlzc2lvbiBmYWlsdXJlIGlzIGFtYmlndW91cyByZW1vdGUgY3VzdG9keSwgbm90IGEgcmVhZCByZXRyeS4gS2VlcAorLy8gdGhlIGV4aXN0aW5nIGJvdW5kZWQgY2FwYWNpdHkvcmVhZCByZXRyaWVzIGJ1dCBuZXZlciByZXBsYXkgYSBmYWlsZWQgUE9TVC4KK2Z1bmMgVGVzdFJ1bkRvZXNOb3RSZXBsYXlVbmFja25vd2xlZGdlZFN1Ym1pc3Npb24odCAqdGVzdGluZy5UKSB7CisJZml4dHVyZSA6PSBuZXdDb21wdXRlRml4dHVyZSh0KQorCWZpeHR1cmUudHJhbnNpZW50RmFpbHVyZXMgPSBtYXBbc3RyaW5nXWludHsiUE9TVCAvdjEvdGFza3MiOiAxfQorCXNlcnZlciA6PSBodHRwdGVzdC5OZXdTZXJ2ZXIoZml4dHVyZSkKKwl0LkNsZWFudXAoc2VydmVyLkNsb3NlKQorCWlmIF8sIGVyciA6PSBSdW4odC5Db250ZXh0KCksIHRlc3RDb25maWcodCwgc2VydmVyLlVSTCkpOyBlcnIgPT0gbmlsIHsKKwkJdC5GYXRhbCgidW5hY2tub3dsZWRnZWQgc3VibWlzc2lvbiByZXBvcnRlZCBzdWNjZXNzIikKKwl9CisJZml4dHVyZS5tdS5Mb2NrKCkKKwlkZWZlciBmaXh0dXJlLm11LlVubG9jaygpCisJc3VibWl0cyA6PSAwCisJZm9yIF8sIHJlcXVlc3QgOj0gcmFuZ2UgZml4dHVyZS5yZXF1ZXN0cyB7CisJCWlmIHN1Ym1pdHMgIT0gMCB7CisJCQl0LkZhdGFsZigidW5hY2tub3dsZWRnZWQgc3VibWlzc2lvbiBjYXVzZWQgcG9zdC1zdWJtaXQgcmVxdWVzdCAlcSIsIHJlcXVlc3QpCisJCX0KKwkJaWYgcmVxdWVzdCA9PSAiUE9TVCAvdjEvdGFza3MiIHsKKwkJCXN1Ym1pdHMrKworCQl9CisJfQorCWlmIHN1Ym1pdHMgIT0gMSB8fCBsZW4oZml4dHVyZS5zdWJtaXR0ZWQpICE9IDAgeworCQl0LkZhdGFsZigidW5hY2tub3dsZWRnZWQgc3VibWlzc2lvbiByZXBsYXllZCBvciBhdHRyaWJ1dGVkOiBzdWJtaXRzPSVkIGFjY2VwdGVkPSVkIiwgc3VibWl0cywgbGVuKGZpeHR1cmUuc3VibWl0dGVkKSkKKwl9Cit9CisKIGZ1bmMgVGVzdFJ1blJlamVjdHNNaXNtYXRjaGVkVGVybWluYWxUYXNrRmllbGRzKHQgKnRlc3RpbmcuVCkgewogCXRlc3RzIDo9IG1hcFtzdHJpbmddZnVuYygqcHJvdG9jb2wuVGFzayl7CiAJCSJ0aW1lb3V0IjogICAgICAgICBmdW5jKHRhc2sgKnByb3RvY29sLlRhc2spIHsgdGFzay5UaW1lb3V0U2Vjb25kcysrIH0sCmRpZmYgLS1naXQgYS9yZWxlYXNlX2NhbmRpZGF0ZV93b3JrZmxvd190ZXN0LmdvIGIvcmVsZWFzZV9jYW5kaWRhdGVfd29ya2Zsb3dfdGVzdC5nbwppbmRleCBjOTQ3MTk4NDUwZTEyYWJjNTY2NzM2NzQzY2VlODI1NTI5NjU2MjRkLi44ODIxNGY5N2YwNDI0MmRiYmU0MGM5YWI5YzBhNjVmZWI2Y2Q1MTg2IDEwMDY0NAotLS0gYS9yZWxlYXNlX2NhbmRpZGF0ZV93b3JrZmxvd190ZXN0LmdvCisrKyBiL3JlbGVhc2VfY2FuZGlkYXRlX3dvcmtmbG93X3Rlc3QuZ28KQEAgLTU2LDcgKzU2LDcgQEAgZnVuYyBwcm9zcGVjdGl2ZVJlbGVhc2VDYW5kaWRhdGVTdGVwcyh0ICp0ZXN0aW5nLlQpIChzdHJpbmcsIHN0cmluZykgewogCQkJdC5GYXRhbGYoIm1pc3NpbmcgcmVxdWlyZWQgY2FuZGlkYXRlIGlucHV0IGdhdGUgJXEiLCB3YW50KQogCQl9CiAJfQotCWZvciBfLCB3YW50IDo9IHJhbmdlIFtdc3RyaW5ne2B0ZXN0ICIkKGdpdCByZXYtcGFyc2UgSEVBRCkiID0gIiRHSVRIVUJfU0hBImAsIGB0ZXN0ICIkKGdpdCByZXYtcGFyc2UgSEVBRCkiID0gIiRDQU5ESURBVEVfUkVGImAsIGB0ZXN0ICIkKHVuYW1lIC1zKSIgPSBMaW51eGAsIGB0ZXN0ICIkKHVuYW1lIC1tKSIgPSB4ODZfNjRgLCBgLS1wcm90byAnPWh0dHBzJyAtLXByb3RvLXJlZGlyICc9aHR0cHMnYCwgYC0tY29ubmVjdC10aW1lb3V0IDEwIC0tbWF4LXRpbWUgMTIwIC0tbWF4LWZpbGVzaXplIDE2MDAwMDAwMGAsIGBodHRwczovL2dpdGh1Yi5jb20vR29Db2RlQWxvbmUvd29ya2Zsb3cvcmVsZWFzZXMvZG93bmxvYWQvdjAuOTUuMS93ZmN0bC1saW51eC1hbWQ2NGAsIGBjaG1vZCA1MDAgIiR3ZmN0bF9iaW4iYCwgYDBjZmU4MWEwMzE2MzE3MWU2OTc5MWI5ZDUyZWYyODM2ZTI3NGQ5ZTBlNzEzZjljNDc2YmQyOTViMDI4MzRiMWNgLCBgc2hhMjU2c3VtIC1jIC1gLCBgV0ZDVExfTk9fVVBEQVRFX0NIRUNLPTEgIiR3ZmN0bF9iaW4iIHZlcnNpb25gLCBgZ28gcnVuIC4vY21kL3JlbGVhc2UtcHJlcCAtLXRhZyAiJENBTkRJREFURV9UQUciYCwgYGdvIHRlc3QgLi9pbnRlcm5hbC9jb25mb3JtYW5jZSAtcnVuICdeVGVzdENhbmRpZGF0ZVJlbGVhc2VNZXRhZGF0YUFuZERvY3VtZW50YXRpb24kJyAtY291bnQ9MSAtanNvbmAsIGAtLWFyZyBuYW1lIFRlc3RDYW5kaWRhdGVSZWxlYXNlTWV0YWRhdGFBbmREb2N1bWVudGF0aW9uYCwgYGdvIHRlc3QgLi9pbnRlcm5hbC9wcm92aWRlciAtcnVuICdeVGVzdExpbnV4UHJvY2Vzc0V4ZWN1dGFibGVJc0Nocm9tZVJlY29nbml6ZXNUcmFuc2xhdGVkQ2hyb21lJCcgLWNvdW50PTEgLWpzb25gLCBgLS1hcmcgcGtnIGdpdGh1Yi5jb20vR29Db2RlQWxvbmUvd29ya2Zsb3ctcGx1Z2luLXByb2R1Y3QtY2FwdHVyZS9pbnRlcm5hbC9wcm92aWRlcmAsIGAtLWFyZyBuYW1lIFRlc3RMaW51eFByb2Nlc3NFeGVjdXRhYmxlSXNDaHJvbWVSZWNvZ25pemVzVHJhbnNsYXRlZENocm9tZWAsIGAiJHdvcmsvY2hyb21lLWV2ZW50cy5qc29ubCJgLCBgLlBhY2thZ2UgPT0gJHBrZyBhbmQgLlRlc3QgPT0gJG5hbWVgLCBgLkFjdGlvbiA9PSAicGFzcyJgLCBgLkFjdGlvbiA9PSAic2tpcCIgb3IgLkFjdGlvbiA9PSAiZmFpbCJgLCBgV0ZDVExfTk9fVVBEQVRFX0NIRUNLPTEgIiR3ZmN0bF9iaW4iIHBsdWdpbiB2YWxpZGF0ZS1jb250cmFjdCAtLWZvci1wdWJsaXNoIC0tdGFnICIkQ0FORElEQVRFX1RBRyIgLmAsIGB0ZXN0IC16ICIkKGdpdCBzdGF0dXMgLS1wb3JjZWxhaW4pImAsIGBRdWFsaWZpZWQgcHJvc3BlY3RpdmUgdGFnICVzIGZvciBleGFjdCBjb21taXQgJXNgfSB7CisJZm9yIF8sIHdhbnQgOj0gcmFuZ2UgW11zdHJpbmd7YHRlc3QgIiQoZ2l0IHJldi1wYXJzZSBIRUFEKSIgPSAiJEdJVEhVQl9TSEEiYCwgYHRlc3QgIiQoZ2l0IHJldi1wYXJzZSBIRUFEKSIgPSAiJENBTkRJREFURV9SRUYiYCwgYHRlc3QgIiQodW5hbWUgLXMpIiA9IExpbnV4YCwgYHRlc3QgIiQodW5hbWUgLW0pIiA9IHg4Nl82NGAsIGAtLXByb3RvICc9aHR0cHMnIC0tcHJvdG8tcmVkaXIgJz1odHRwcydgLCBgLS1jb25uZWN0LXRpbWVvdXQgMTAgLS1tYXgtdGltZSAxMjAgLS1tYXgtZmlsZXNpemUgMTYwMDAwMDAwYCwgYGh0dHBzOi8vZ2l0aHViLmNvbS9Hb0NvZGVBbG9uZS93b3JrZmxvdy9yZWxlYXNlcy9kb3dubG9hZC92MC45Ni4yL3dmY3RsLWxpbnV4LWFtZDY0YCwgYGNobW9kIDUwMCAiJHdmY3RsX2JpbiJgLCBgYWQ0ZDg0YTMxNjZiZTg5ZjM4MDQyOGQ3NTU3ZWM4MDU5YTg1OGE2YzEyNGVjZjBjYWU0NzRmZWM0ZmZkYTA5M2AsIGBzaGEyNTZzdW0gLWMgLWAsIGBXRkNUTF9OT19VUERBVEVfQ0hFQ0s9MSAiJHdmY3RsX2JpbiIgdmVyc2lvbmAsIGA9IHYwLjk2LjJgLCBgZ28gcnVuIC4vY21kL3JlbGVhc2UtcHJlcCAtLXRhZyAiJENBTkRJREFURV9UQUciYCwgYGdvIHRlc3QgLi9pbnRlcm5hbC9jb25mb3JtYW5jZSAtcnVuICdeVGVzdENhbmRpZGF0ZVJlbGVhc2VNZXRhZGF0YUFuZERvY3VtZW50YXRpb24kJyAtY291bnQ9MSAtanNvbmAsIGAtLWFyZyBuYW1lIFRlc3RDYW5kaWRhdGVSZWxlYXNlTWV0YWRhdGFBbmREb2N1bWVudGF0aW9uYCwgYGdvIHRlc3QgLi9pbnRlcm5hbC9wcm92aWRlciAtcnVuICdeVGVzdExpbnV4UHJvY2Vzc0V4ZWN1dGFibGVJc0Nocm9tZVJlY29nbml6ZXNUcmFuc2xhdGVkQ2hyb21lJCcgLWNvdW50PTEgLWpzb25gLCBgLS1hcmcgcGtnIGdpdGh1Yi5jb20vR29Db2RlQWxvbmUvd29ya2Zsb3ctcGx1Z2luLXByb2R1Y3QtY2FwdHVyZS9pbnRlcm5hbC9wcm92aWRlcmAsIGAtLWFyZyBuYW1lIFRlc3RMaW51eFByb2Nlc3NFeGVjdXRhYmxlSXNDaHJvbWVSZWNvZ25pemVzVHJhbnNsYXRlZENocm9tZWAsIGAiJHdvcmsvY2hyb21lLWV2ZW50cy5qc29ubCJgLCBgLlBhY2thZ2UgPT0gJHBrZyBhbmQgLlRlc3QgPT0gJG5hbWVgLCBgLkFjdGlvbiA9PSAicGFzcyJgLCBgLkFjdGlvbiA9PSAic2tpcCIgb3IgLkFjdGlvbiA9PSAiZmFpbCJgLCBgV0ZDVExfTk9fVVBEQVRFX0NIRUNLPTEgIiR3ZmN0bF9iaW4iIHBsdWdpbiB2YWxpZGF0ZS1jb250cmFjdCAtLWZvci1wdWJsaXNoIC0tdGFnICIkQ0FORElEQVRFX1RBRyIgLmAsIGB0ZXN0IC16ICIkKGdpdCBzdGF0dXMgLS1wb3JjZWxhaW4pImAsIGBRdWFsaWZpZWQgcHJvc3BlY3RpdmUgdGFnICVzIGZvciBleGFjdCBjb21taXQgJXNgfSB7CiAJCWlmICFzdHJpbmdzLkNvbnRhaW5zKGpvYi5TdGVwc1szXS5SdW4sIHdhbnQpIHsKIAkJCXQuRmF0YWxmKCJtaXNzaW5nIHByZXRhZyB2YWxpZGF0aW9uIGV2aWRlbmNlICVxIiwgd2FudCkKIAkJfQpAQCAtMTA5LDcgKzEwOSw3IEBAIHdoaWxlIFtbICQjIC1ndCAwIF1dOyBkbwogICAgIGNhdCA+ICIkMiIgPDwnSU1QT1NUT1InCiAjIS91c3IvYmluL2VudiBiYXNoCiBwcmludGYgJ3JhbicgPiAiJEVYRUNVVElPTl9NQVJLRVIiCi1wcmludGYgJ3YwLjk1LjFcbicKK3ByaW50ZiAndjAuOTYuMlxuJwogSU1QT1NUT1IKICAgICBleGl0IDAKICAgZmkKZGlmZiAtLWdpdCBhL3JlbGVhc2Vfd29ya2Zsb3dfdGVzdC5nbyBiL3JlbGVhc2Vfd29ya2Zsb3dfdGVzdC5nbwppbmRleCA2NjM0Y2IxYmQ2YzUwY2I1M2FkNWFiY2U2OTZkOTUxZWQ3MzhiYzQ0Li40NDhhOWE0MjYzZDViY2M0NDU2OWZkNGU0NWMzZDliZDg4YjNlZTZiIDEwMDY0NAotLS0gYS9yZWxlYXNlX3dvcmtmbG93X3Rlc3QuZ28KKysrIGIvcmVsZWFzZV93b3JrZmxvd190ZXN0LmdvCkBAIC0xOCw4ICsxOCwzNSBAQCBmdW5jIFRlc3RSZWxlYXNlV29ya2Zsb3dVc2VzR2xvYmFsRGlzcGF0Y2hUb2tlbih0ICp0ZXN0aW5nLlQpIHsKIAkJdC5GYXRhbChlcnIpCiAJfQogCXdvcmtmbG93IDo9IHN0cmluZyhkYXRhKQotCWlmICFzdHJpbmdzLkNvbnRhaW5zKHdvcmtmbG93LCAiV0ZDVExfVkVSU0lPTjogdjAuOTUuMSIpIHsKLQkJdC5GYXRhbCgicmVsZWFzZSB2YWxpZGF0aW9uIG11c3QgdXNlIHRoZSBxdWFsaWZpZWQgd2ZjdGwgdjAuOTUuMSIpCisJdmFyIHBhcnNlZCBzdHJ1Y3QgeworCQlKb2JzIG1hcFtzdHJpbmddc3RydWN0IHsKKwkJCVN0ZXBzIFtdc3RydWN0IHsKKwkJCQlVc2VzIHN0cmluZyAgICAgICAgIGB5YW1sOiJ1c2VzImAKKwkJCQlXaXRoIG1hcFtzdHJpbmddYW55IGB5YW1sOiJ3aXRoImAKKwkJCX0gYHlhbWw6InN0ZXBzImAKKwkJfSBgeWFtbDoiam9icyJgCisJfQorCWlmIGVyciA6PSB5YW1sLlVubWFyc2hhbChkYXRhLCAmcGFyc2VkKTsgZXJyICE9IG5pbCB7CisJCXQuRmF0YWwoZXJyKQorCX0KKwlpbnN0YWxsZXJzIDo9IDAKKwlmb3Igam9iLCBkZWZpbml0aW9uIDo9IHJhbmdlIHBhcnNlZC5Kb2JzIHsKKwkJZm9yIF8sIHN0ZXAgOj0gcmFuZ2UgZGVmaW5pdGlvbi5TdGVwcyB7CisJCQlpZiAhc3RyaW5ncy5IYXNQcmVmaXgoc3RlcC5Vc2VzLCAiR29Db2RlQWxvbmUvc2V0dXAtd2ZjdGxAIikgeworCQkJCWNvbnRpbnVlCisJCQl9CisJCQlpbnN0YWxsZXJzKysKKwkJCWlmIGpvYiAhPSAicmVsZWFzZSIgfHwgc3RlcC5Vc2VzICE9ICJHb0NvZGVBbG9uZS9zZXR1cC13ZmN0bEAyZTA5MTVjYzUyZGMwNTBiZDAwNGRkMjExNmVlMTUxZjVjMjQzZGU3IiB8fAorCQkJCWxlbihzdGVwLldpdGgpICE9IDUgfHwgc3RlcC5XaXRoWyJ2ZXJzaW9uIl0gIT0gInYwLjk2LjIiIHx8CisJCQkJc3RlcC5XaXRoWyJpbnN0YWxsLWRpciJdICE9ICIke3sgcnVubmVyLnRlbXAgfX0vd2ZjdGwtYmluIiB8fAorCQkJCXN0ZXAuV2l0aFsiZXhwZWN0ZWQtc2hhMjU2Il0gIT0gImFkNGQ4NGEzMTY2YmU4OWYzODA0MjhkNzU1N2VjODA1OWE4NThhNmMxMjRlY2YwY2FlNDc0ZmVjNGZmZGEwOTMiIHx8CisJCQkJc3RlcC5XaXRoWyJ1c2UtY2FjaGUiXSAhPSAiZmFsc2UiIHx8IHN0ZXAuV2l0aFsic2tpcC11cGRhdGUiXSAhPSB0cnVlIHsKKwkJCQl0LkZhdGFsKCJyZWxlYXNlIG11c3QgdXNlIHRoZSBleGFjdCBpbmRlcGVuZGVudGx5IHBpbm5lZCBjYWNoZS1mcmVlIHdmY3RsIGluc3RhbGxlciIpCisJCQl9CisJCX0KKwl9CisJaWYgaW5zdGFsbGVycyAhPSAxIHsKKwkJdC5GYXRhbCgicmVsZWFzZSByZXF1aXJlcyBleGFjdGx5IG9uZSBxdWFsaWZpZWQgd2ZjdGwgaW5zdGFsbGVyIikKIAl9CiAJaWYgIXN0cmluZ3MuQ29udGFpbnMod29ya2Zsb3csICJ0b2tlbjogJHt7IHNlY3JldHMuUkVQT19ESVNQQVRDSF9UT0tFTiB9fSIpIHsKIAkJdC5GYXRhbCgicmVsZWFzZSB3b3JrZmxvdyBtdXN0IHVzZSBnbG9iYWxseSBjb25maWd1cmVkIFJFUE9fRElTUEFUQ0hfVE9LRU4gZm9yIHJlcG9zaXRvcnlfZGlzcGF0Y2giKQpAQCAtNzIsNiArOTksMjMgQEAgZnVuYyBUZXN0Q0lXb3JrZmxvd0NoZWNrc1JlbGVhc2VNYW5pZmVzdCh0ICp0ZXN0aW5nLlQpIHsKIAlpZiAhc3RyaW5ncy5Db250YWlucyh3b3JrZmxvdywgImdvIHJ1biAuL2NtZC9yZWxlYXNlLXByZXAiKSB7CiAJCXQuRmF0YWwoIkNJIHdvcmtmbG93IG11c3QgY2hlY2sgcGx1Z2luLmpzb24gcmVsZWFzZSBtZXRhZGF0YSBjb25zaXN0ZW5jeSIpCiAJfQorCS8vIFJldGFpbiB0aGUgaW5kZXBlbmRlbnRseSBwaW5uZWQgb2xkZXIgZW5naW5lIGNvbXBhdGliaWxpdHkgcHJvYmVzIGFuZAorCS8vIGFwcGVuZCB0aGUgY3VycmVudCByZWxlYXNlIGFnYWluc3QgdGhlIHZlcnkgc2FtZSBidWlsdCBwbHVnaW4gYmluYXJ5LgorCV8sIGFmdGVyLCBvayA6PSBzdHJpbmdzLkN1dCh3b3JrZmxvdywgImRvbmUgPDwnVE9PTFMnXG4iKQorCWlmICFvayB7CisJCXQuRmF0YWwoIm1pc3NpbmcgZXhhY3Qgd2ZjdGwgY29tcGF0aWJpbGl0eSBtYXRyaXgiKQorCX0KKwltYXRyaXgsIF8sIG9rIDo9IHN0cmluZ3MuQ3V0KGFmdGVyLCAiICAgICAgICAgIFRPT0xTXG4iKQorCXdhbnQgOj0gc3RyaW5ncy5Kb2luKFtdc3RyaW5neworCQkidjAuNzQuNiBlNDcxNDcwZmJmODJiY2Y5YmIxMWRlMzM4YjcyN2IwYzM4YjQyNmM5NTVmMTc0MGUwZDZlODhlY2E2MDQ0MzZhIiwKKwkJInYwLjg4LjMgMDI5NGIzMGE4MDU3YWE1MGQ0YTU3ZWJjNjUwNjNiMjlhNzIyYjkwMjdlZDk5YTQ0ZjZmMjM1M2FlY2U2ZGYzMyIsCisJCSJ2MC45My4xIDQ4MzJhNWU0YjAwNTA5NTYxMjY4YWUxZWM1ODY3Y2MwNDY3MWQ1MzBhZmI1NzVjN2RkNDQ2MmQ1MjM4MzI5Y2UiLAorCQkidjAuOTUuMSAwY2ZlODFhMDMxNjMxNzFlNjk3OTFiOWQ1MmVmMjgzNmUyNzRkOWUwZTcxM2Y5YzQ3NmJkMjk1YjAyODM0YjFjIiwKKwkJInYwLjk2LjIgYWQ0ZDg0YTMxNjZiZTg5ZjM4MDQyOGQ3NTU3ZWM4MDU5YTg1OGE2YzEyNGVjZjBjYWU0NzRmZWM0ZmZkYTA5MyIsCisJfSwgIlxuIikKKwlpZiAhb2sgfHwgc3RyaW5ncy5SZXBsYWNlQWxsKHN0cmluZ3MuVHJpbVNwYWNlKG1hdHJpeCksICJcbiAgICAgICAgICAiLCAiXG4iKSAhPSB3YW50IHsKKwkJdC5GYXRhbCgid2ZjdGwgY29tcGF0aWJpbGl0eSBtYXRyaXggbXVzdCByZXRhaW4gYWxsIGV4YWN0IGluZGVwZW5kZW50IHBpbnMiKQorCX0KIAlhc3NlcnRXb3JrZmxvd1VzZXNQaW5uZWRBY3Rpb25zKHQsICIuZ2l0aHViL3dvcmtmbG93cy9jaS55bWwiLCB3b3JrZmxvdykKIH0KIAo=' | base64 -d > "$out/source-input.patch"
+          printf '%s  %s\n' 7d5ce7b693240d841a84f57a12c854f157983ece40aa89c44b2341cff1086ce1 "$out/source-input.patch" | sha256sum -c -
+          mark frozen-patch-apply
+          git -C "$scratch/candidate" apply --check "$out/source-input.patch"
+          git -C "$scratch/candidate" apply "$out/source-input.patch"
+          test "$(git -C "$scratch/candidate" hash-object go.mod)" = d52353a30714d60cdd7a42253ad2e9bd5c398d25
+          test "$(git -C "$scratch/candidate" hash-object .github/workflows/ci.yml)" = eba1de143b4d537415854753f1ae08472a689bd2
+          test "$(git -C "$scratch/candidate" hash-object .github/workflows/release-candidate.yml)" = 7347205b96d1d04d446c865b3953c2b68fdf6c42
+          test "$(git -C "$scratch/candidate" hash-object .github/workflows/release.yml)" = 9dd9db75e1af2fecf7564cd859dd56b2633c17fa
+          test "$(git -C "$scratch/candidate" hash-object release_candidate_workflow_test.go)" = 88214f97f04242dbbe40c9ab9c0a65feb6cd5186
+          test "$(git -C "$scratch/candidate" hash-object release_workflow_test.go)" = 448a9a4263d5bcc44569fd4e45c3d9bd88b3ee6b
+          test "$(git -C "$scratch/candidate" hash-object internal/plugin/response_binding_test.go)" = 43e9f8495eaa2cd5929576ccf3b45903c6e28eb2
+          test "$(git -C "$scratch/candidate" hash-object internal/stagingproof/proof_test.go)" = 8b1ef998452728ccd6fd689507061f919b434fc9
+          test "$(git -C "$scratch/candidate" hash-object go.sum)" = 0da8073574fe18a8561c8dadc74f9f6aff1b8512
+          # Independently reconstruct the exact frozen tree in a scratch
+          # index against the checked-out base, without changing its index.
+          mark frozen-tree-reconstruction
+          (
+            GIT_INDEX_FILE="$scratch/frozen.index" git read-tree "$BASE"
+            GIT_INDEX_FILE="$scratch/frozen.index" git --work-tree="$scratch/candidate" add -- go.mod .github/workflows/ci.yml .github/workflows/release-candidate.yml .github/workflows/release.yml release_candidate_workflow_test.go release_workflow_test.go internal/plugin/response_binding_test.go internal/stagingproof/proof_test.go
+            test "$(GIT_INDEX_FILE="$scratch/frozen.index" git write-tree)" = "$FROZEN_TREE"
+          )
+
+          cd "$scratch/baseline"
+          mark baseline-graph
+          go mod graph > "$out/baseline.graph"
+          mark baseline-list
+          go list -mod=readonly -m all > "$out/baseline.list"
+          compare_file baseline-mod "$out/baseline.go.mod" go.mod
+          compare_file baseline-sum "$out/baseline.go.sum" go.sum
+          mark baseline-requirements
+          go mod edit -json > "$out/baseline.requirements.json"
+          mark baseline-direct-contract
+          jq -e '.Module.Path == "github.com/GoCodeAlone/workflow-plugin-product-capture" and
+            .Go == "1.27.5" and .Toolchain == null and
+            .Replace == null and .Exclude == null and .Retract == null and
+            ([.Require[] | select(.Indirect != true) | {Path,Version}] | sort_by(.Path)) ==
+              [{"Path":"github.com/GoCodeAlone/go-plugin","Version":"v1.8.0"},{"Path":"github.com/GoCodeAlone/workflow","Version":"v0.95.1"},{"Path":"github.com/GoCodeAlone/workflow-plugin-compute-core","Version":"v0.9.4"},{"Path":"github.com/santhosh-tekuri/jsonschema/v6","Version":"v6.0.3"},{"Path":"golang.org/x/mod","Version":"v0.42.0"},{"Path":"golang.org/x/net","Version":"v0.64.0"},{"Path":"golang.org/x/sys","Version":"v0.50.0"},{"Path":"google.golang.org/grpc","Version":"v1.83.2"},{"Path":"google.golang.org/protobuf","Version":"v1.36.12"},{"Path":"gopkg.in/yaml.v3","Version":"v3.0.1"}] ' "$out/baseline.requirements.json" >/dev/null
+          mark baseline-xsys-authority
+          jq -e '[.Require[] | select(.Path == "golang.org/x/sys") | {Path,Version,Indirect:(.Indirect // false)}] ==
+            [{Path:"golang.org/x/sys",Version:"v0.50.0",Indirect:false}]' "$out/baseline.requirements.json" >/dev/null
+          grep -Fx 'golang.org/x/sys v0.50.0' "$out/baseline.list"
+          grep -Fx 'golang.org/x/sys v0.50.0 h1:dkKZEFTEKaLr1sjhs0WiKqoi8Jj5nHbS3Njmx1UoMJs=' "$out/baseline.go.sum"
+          grep -Fx 'golang.org/x/sys v0.50.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=' "$out/baseline.go.sum"
+
+          cd "$scratch/candidate"
+          mark candidate-tidy
+          go mod tidy
+          cp go.mod "$out/candidate.go.mod"
+          cp go.sum "$out/candidate.go.sum"
+          mark candidate-tidy-clean
+          go mod tidy -diff
+          compare_file post-tidy-mod "$out/candidate.go.mod" go.mod
+          compare_file post-tidy-sum "$out/candidate.go.sum" go.sum
+          mark candidate-graph
+          go mod graph > "$out/candidate.graph"
+          mark candidate-list
+          go list -mod=readonly -m all > "$out/candidate.list"
+          mark candidate-packages
+          go list -mod=readonly -deps ./... > "$out/candidate.packages"
+          test -s "$out/candidate.packages"
+          mark candidate-mod-verify
+          go mod verify
+          compare_file post-verify-mod "$out/candidate.go.mod" go.mod
+          compare_file post-verify-sum "$out/candidate.go.sum" go.sum
+          mark candidate-requirements
+          go mod edit -json > "$out/candidate.requirements.json"
+          mark direct-requirements-contract
+          if ! jq -e --slurpfile base "$out/baseline.requirements.json" '
+            .Module == $base[0].Module and .Go == "1.27.5" and
+            .Toolchain == $base[0].Toolchain and .Replace == $base[0].Replace and
+            .Exclude == $base[0].Exclude and .Retract == $base[0].Retract and
+            ([.Require[] | select(.Indirect != true) | {Path,Version}] | sort_by(.Path)) ==
+              [{"Path":"github.com/GoCodeAlone/go-plugin","Version":"v1.8.0"},{"Path":"github.com/GoCodeAlone/workflow","Version":"v0.96.2"},{"Path":"github.com/GoCodeAlone/workflow-plugin-compute-core","Version":"v0.12.1"},{"Path":"github.com/santhosh-tekuri/jsonschema/v6","Version":"v6.0.3"},{"Path":"golang.org/x/mod","Version":"v0.42.0"},{"Path":"golang.org/x/net","Version":"v0.64.0"},{"Path":"golang.org/x/sys","Version":"v0.50.0"},{"Path":"google.golang.org/grpc","Version":"v1.83.2"},{"Path":"google.golang.org/protobuf","Version":"v1.36.12"},{"Path":"gopkg.in/yaml.v3","Version":"v3.0.1"}]
+          ' "$out/candidate.requirements.json" >/dev/null; then
+            printf '::error::qualification refused stage=direct-requirements-contract\n' >&2
+            printf 'expected exact ten direct requirements: Workflow v0.96.2, Core v0.12.1, eight other direct pins unchanged including x/sys v0.50.0; Go 1.27.5 and other module controls equal baseline\n' >&2
+            printf 'baseline requirements: ' >&2
+            summary "$out/baseline.requirements.json" >&2 || true
+            printf 'candidate requirements: ' >&2
+            summary "$out/candidate.requirements.json" >&2 || true
+            exit 1
+          fi
+          mark candidate-xsys-authority
+          jq -e '[.Require[] | select(.Path == "golang.org/x/sys") | {Path,Version,Indirect:(.Indirect // false)}] ==
+            [{Path:"golang.org/x/sys",Version:"v0.50.0",Indirect:false}]' "$out/candidate.requirements.json" >/dev/null
+          mark selected-build-list
+          grep -Fx 'github.com/GoCodeAlone/go-plugin v1.8.0' "$out/candidate.list"
+          grep -Fx 'github.com/GoCodeAlone/workflow v0.96.2' "$out/candidate.list"
+          grep -Fx 'github.com/GoCodeAlone/workflow-plugin-compute-core v0.12.1' "$out/candidate.list"
+          grep -Fx 'github.com/santhosh-tekuri/jsonschema/v6 v6.0.3' "$out/candidate.list"
+          grep -Fx 'golang.org/x/mod v0.42.0' "$out/candidate.list"
+          grep -Fx 'golang.org/x/net v0.64.0' "$out/candidate.list"
+          grep -Fx 'golang.org/x/sys v0.50.0' "$out/candidate.list"
+          grep -Fx 'google.golang.org/grpc v1.83.2' "$out/candidate.list"
+          grep -Fx 'google.golang.org/protobuf v1.36.12' "$out/candidate.list"
+          grep -Fx 'gopkg.in/yaml.v3 v3.0.1' "$out/candidate.list"
+          mark independent-selected-checksums
+          grep -Fx 'github.com/GoCodeAlone/workflow v0.96.2 h1:t3RtUtMPhbARctFY23FVnjRgRY8uFRTKvbbaOQwSVP8=' go.sum
+          grep -Fx 'github.com/GoCodeAlone/workflow v0.96.2/go.mod h1:64xyB9FoBZ1BfSE0YPRFsdrp0WImcLBCYyNhGZrAnnY=' go.sum
+          grep -Fx 'github.com/GoCodeAlone/workflow-plugin-compute-core v0.12.1 h1:0QKc4+QkMigpVOsCLNtA2qsCalVTNNR7qBlhT8JtxPg=' go.sum
+          grep -Fx 'github.com/GoCodeAlone/workflow-plugin-compute-core v0.12.1/go.mod h1:85N+8QZUF3qHl3NibVPUEuDJmCdUaj5yOXMmv/aQZU4=' go.sum
+          grep -Fx 'golang.org/x/sys v0.50.0 h1:dkKZEFTEKaLr1sjhs0WiKqoi8Jj5nHbS3Njmx1UoMJs=' go.sum
+          grep -Fx 'golang.org/x/sys v0.50.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=' go.sum
+          mark workflow-origin
+          go mod download -json github.com/GoCodeAlone/workflow@v0.96.2 |
+            jq -e '{Path, Version, Sum, GoModSum, Origin} |
+              select(.Path == "github.com/GoCodeAlone/workflow" and .Version == "v0.96.2" and
+                .Sum == "h1:t3RtUtMPhbARctFY23FVnjRgRY8uFRTKvbbaOQwSVP8=" and
+                .GoModSum == "h1:64xyB9FoBZ1BfSE0YPRFsdrp0WImcLBCYyNhGZrAnnY=" and
+                .Origin.VCS == "git" and .Origin.URL == "https://github.com/GoCodeAlone/workflow" and
+                .Origin.Ref == "refs/tags/v0.96.2" and .Origin.Hash == "adca6deffd870efa2db1966e2821cfdb9701531b")' > "$out/workflow-origin.json"
+          mark core-origin
+          go mod download -json github.com/GoCodeAlone/workflow-plugin-compute-core@v0.12.1 |
+            jq -e '{Path, Version, Sum, GoModSum, Origin} |
+              select(.Path == "github.com/GoCodeAlone/workflow-plugin-compute-core" and .Version == "v0.12.1" and
+                .Sum == "h1:0QKc4+QkMigpVOsCLNtA2qsCalVTNNR7qBlhT8JtxPg=" and
+                .GoModSum == "h1:85N+8QZUF3qHl3NibVPUEuDJmCdUaj5yOXMmv/aQZU4=" and
+                .Origin.VCS == "git" and .Origin.URL == "https://github.com/GoCodeAlone/workflow-plugin-compute-core" and
+                .Origin.Ref == "refs/tags/v0.12.1" and .Origin.Hash == "ec6688c79268fa9f7a4c8354cd437c3b8e5d1f0f")' > "$out/core-origin.json"
+          compare_file post-origin-mod "$out/candidate.go.mod" go.mod
+          compare_file post-origin-sum "$out/candidate.go.sum" go.sum
+          # Except the two resolved module files, the candidate must still
+          # match every path in the reviewed frozen index after all Go commands.
+          mark frozen-source-postverify
+          (
+            cd "$GITHUB_WORKSPACE"
+            GIT_INDEX_FILE="$scratch/frozen.index" git --work-tree="$scratch/candidate" diff --exit-code -- . ':!go.mod' ':!go.sum'
+            test -z "$(GIT_INDEX_FILE="$scratch/frozen.index" git --work-tree="$scratch/candidate" ls-files --others --exclude-standard)"
+          )
+          compare_file unchanged-plugin-manifest "$scratch/baseline/plugin.json" plugin.json
+          compare_file unchanged-contracts "$scratch/baseline/plugin.contracts.json" plugin.contracts.json
+          mark final-artifact-receipt
+          cd "$out"
+          for f in go.mod go.sum; do
+            rc=0
+            diff -u --label "baseline/$f" --label "candidate/$f" "baseline.$f" "candidate.$f" > "$f.diff" || rc=$?
+            test "$rc" -eq 1
+          done
+          printf 'base=%s\ntree=%s\nfrozen_tree=%s\nsource_patch_sha=%s\npr_head=%s\nworkflow_sha=%s\nrun=%s\nattempt=%s\ngo=1.27.5\n' \
+            "$BASE" "$TREE" "$FROZEN_TREE" 7d5ce7b693240d841a84f57a12c854f157983ece40aa89c44b2341cff1086ce1 \
+            "$PR_HEAD" "$WORKFLOW_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > receipt.txt
+          sha256sum source-input.patch baseline.go.mod baseline.go.sum baseline.graph baseline.list baseline.requirements.json \
+            candidate.go.mod candidate.go.sum candidate.graph candidate.list candidate.packages candidate.requirements.json \
+            go.mod.diff go.sum.diff workflow-origin.json core-origin.json receipt.txt > checksums.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: pc-dependency-pin-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pc-pin-receipt/
+          if-no-files-found: error
+          retention-days: 3
