@@ -71,8 +71,8 @@ plane and embedded in the invite/setup flow.
 ## Current Release Target
 
 The next BuyMyWishlist live-incorporation candidate is
-`workflow-plugin-product-capture` `v0.1.74`, an unpublished acknowledgement
-custody, release-metadata, and native Chrome qualification fixture correction. Downstream workflow-compute
+`workflow-plugin-product-capture` `v0.1.75`, an unpublished acknowledgement
+custody, release-metadata, native Chrome qualification fixture, and immutable release asset custody correction. Downstream workflow-compute
 scenarios, staging proof defaults, and BuyMyWishlist plugin pins should not be
 changed until its release workflow has published the matching browser runtime
 image digest and the separate runtime and cutover gates have been satisfied.
@@ -82,14 +82,14 @@ authorize changing current live pins. Release, staging proof, and consumer
 cutover remain separately approved actions.
 
 Do not copy a digest from this source tree. The digest that matters is the
-GHCR `product-capture-browser@sha256:<digest>` emitted by the `v0.1.74`
+GHCR `product-capture-browser@sha256:<digest>` emitted by the `v0.1.75`
 release workflow. For component-backed deployments, use the wfcompute package
 campaign's promoted component digest for
 `provider://workflow-plugin-product-capture/browser/runtime`.
 
 ## Product-Owned Staging Proof
 
-After the `v0.1.74` release publishes its browser image, dispatch
+After the `v0.1.75` release publishes its browser image, dispatch
 `.github/workflows/staging-proof.yml` from `main`. Supply the exact released
 image reference, the registered retained staging worker ID, and a real Amazon
 product URL. Store a credential scoped to `agent:read`, `task:read`, and

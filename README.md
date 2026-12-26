@@ -50,10 +50,11 @@ Compute Core SDK 0.9.3. Existing deployments retain their verified browser
 runtime digest or component binding until a new release completes its runtime
 conformance and the independently verified new digest is explicitly adopted.
 
-The current source candidate v0.1.74 retains Workflow 0.95.1 and
+The current source candidate v0.1.75 retains Workflow 0.95.1 and
 Compute Core 0.9.4 from the preceding published release; it also corrects
 acknowledgement-to-proof custody and qualifies the native Chrome readiness
-fixture before tagging. It is not evidence of publication or
+fixture before tagging, and adds exact immutable release asset custody
+before Registry notification. It is not evidence of publication or
 BuyMyWishlist deployment. Tag release validation uses wfctl 0.95.1, and the
 nonpublishing compatibility matrix also retains 0.74.6, 0.88.3 and 0.93.1
 against the same plugin binary. This dependency and release-metadata update
@@ -67,7 +68,7 @@ reviewed release candidate, stamp and check that exact tag with the existing
 release-prep command:
 
 ```sh
-tag=v0.1.74 # replace with the intended unused release tag
+tag=v0.1.75 # replace with the intended unused release tag
 go run ./cmd/release-prep --tag "$tag" --write
 go run ./cmd/release-prep --tag "$tag"
 # Align the current-target examples in README.md and docs/buymywishlist-live-usage.md.
@@ -91,9 +92,26 @@ gh workflow run release-candidate.yml --ref main \
 ```
 
 The release coordinator must require the successful run's exact SHA and
-prospective tag receipt before creating that tag, and recheck main and tag
-absence immediately before tagging. The candidate run is evidence, not an
-automatic tag-creation protection.
+prospective tag receipt before creating that tag. Immediately before tagging,
+run the read-only coordinator preflight with authenticated repository
+administration-read access:
+
+```sh
+bash scripts/check-release-immutability.sh "$sha" "$tag"
+```
+
+It requires GitHub release immutability enabled, exact signed current main,
+and an unused tag/release. This setting protects future releases only; it
+does not retroactively make earlier published assets immutable. The normal
+workflow token has no repository administration-read authority and must not
+be broadened for this preflight. The candidate run and coordinator check are
+required evidence, not automatic tag-creation protection. The tagged build
+records the exact generated seven asset names, sizes, and SHA256 digests;
+the exact signed stable draft and all seven uploaded assets must match before
+publishing that verified release ID. The immutable, non-draft stable release
+must return the same ID and exact assets before Registry notification. GitHub
+does not provide an atomic compare-and-swap for draft assets between read and
+publication; the post-publication custody check remains mandatory.
 Ordinary no-argument CI only validates the manifest's declared version, not an
 intended future tag. Tagged release validation repeats the check; neither gate
 rewrites source metadata. Preserve failed tags rather than moving, deleting, or
@@ -205,7 +223,7 @@ a published image or an observed BuyMyWishlist deployment:
 
 ```sh
 go run ./cmd/browser-runtime-conformance \
-  --image product-capture:v0.1.74 \
+  --image product-capture:v0.1.75 \
   --output /tmp/product-capture-conformance.json
 ```
 
