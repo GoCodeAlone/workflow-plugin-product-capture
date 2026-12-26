@@ -4531,7 +4531,7 @@ func TestCandidateReleaseBuildsOnceAndPublishesOnlyTestedImage(t *testing.T) {
 		"conformance.json",
 		"publish-release:",
 		"needs: [release, runtime-image]",
-		"gh release edit \"${{ github.ref_name }}\" --draft=false",
+		`gh api --method PATCH -F draft=false "repos/$GITHUB_REPOSITORY/releases/$draft_id"`,
 		"event-type: plugin-release",
 	} {
 		if !strings.Contains(workflow, want) {
@@ -4552,7 +4552,7 @@ func TestCandidateReleaseBuildsOnceAndPublishesOnlyTestedImage(t *testing.T) {
 		t.Fatal("candidate conformance must complete before docker push")
 	}
 	publishIndex := strings.Index(workflow, "publish-release:")
-	editIndex := strings.Index(workflow, "gh release edit")
+	editIndex := strings.Index(workflow, "gh api --method PATCH -F draft=false")
 	if publishIndex < 0 || editIndex < publishIndex {
 		t.Fatal("GitHub release publication must occur only in publish-release")
 	}
