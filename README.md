@@ -45,13 +45,15 @@ CI provisions Node explicitly so those regressions are always exercised there.
 
 ## Compatibility and upgrade
 
-The preceding published release adopted Workflow 0.93.1 and the public
+An earlier published release adopted Workflow 0.93.1 and the public
 Compute Core SDK 0.9.3. Existing deployments retain their verified browser
 runtime digest or component binding until a new release completes its runtime
 conformance and the independently verified new digest is explicitly adopted.
 
-The published v0.1.71 release adopted Workflow 0.95.1 and
-Compute Core 0.9.4. Tag release validation uses wfctl 0.95.1, and the
+The current source candidate v0.1.73 retains Workflow 0.95.1 and
+Compute Core 0.9.4 from the preceding published release; it also corrects
+acknowledgement-to-proof custody. It is not evidence of publication or
+BuyMyWishlist deployment. Tag release validation uses wfctl 0.95.1, and the
 nonpublishing compatibility matrix also retains 0.74.6, 0.88.3 and 0.93.1
 against the same plugin binary. This dependency and release-metadata update
 does not change the declared engine compatibility floor or provider contract;
@@ -67,6 +69,9 @@ release-prep command:
 tag=v0.1.73 # replace with the intended unused release tag
 go run ./cmd/release-prep --tag "$tag" --write
 go run ./cmd/release-prep --tag "$tag"
+# Align the current-target examples in README.md and docs/buymywishlist-live-usage.md.
+# The conformance check uses plugin.json as the source of truth.
+go test ./internal/conformance -run '^TestCandidateReleaseMetadataAndDocumentation$' -count=1
 go test ./...
 ```
 
@@ -198,7 +203,7 @@ a published image or an observed BuyMyWishlist deployment:
 
 ```sh
 go run ./cmd/browser-runtime-conformance \
-  --image product-capture:v0.1.71 \
+  --image product-capture:v0.1.73 \
   --output /tmp/product-capture-conformance.json
 ```
 

@@ -68,6 +68,15 @@ jobs:
           # before hooks. The intended future tag is explicit, not inferred
           # from plugin.json; stale source metadata must fail before tagging.
           go run ./cmd/release-prep --tag "$CANDIDATE_TAG"
+          # Run the repository's actual metadata/documentation conformance test;
+          # require its named pass receipt, not a successful empty test filter.
+          go test ./internal/conformance -run '^TestCandidateReleaseMetadataAndDocumentation$' -count=1 -json | tee "$work/docs-events.jsonl"
+          jq -es --arg pkg github.com/GoCodeAlone/workflow-plugin-product-capture/internal/conformance \
+            --arg name TestCandidateReleaseMetadataAndDocumentation '
+              [.[] | select(.Package == $pkg and .Test == $name)] as $events
+              | ([$events[] | select(.Action == "pass")] | length) == 1
+                and ([$events[] | select(.Action == "skip" or .Action == "fail")] | length) == 0
+            ' "$work/docs-events.jsonl"
           WFCTL_NO_UPDATE_CHECK=1 "$wfctl_bin" plugin validate-contract --for-publish --tag "$CANDIDATE_TAG" .
           test -z "$(git status --porcelain)"
           printf 'Qualified prospective tag %s for exact commit %s\n' "$CANDIDATE_TAG" "$CANDIDATE_REF"
