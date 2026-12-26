@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Bind exact public draft source
         env:
@@ -30,10 +30,12 @@ jobs:
           set -euo pipefail
           test "$BASE" = 8f230cebcefeabd1dc29172de79d91338e2e40cf
           test "$(git rev-parse HEAD)" = "$HEAD"
-          test "$(git show -s --format=%P HEAD)" = "$BASE"
+          test "$(git show -s --format=%P HEAD)" = 3c3f7693c931b7f8e34adbf5894275c8647a49e8
+          test "$(git show -s --format=%P 3c3f7693c931b7f8e34adbf5894275c8647a49e8)" = "$BASE"
           test "$(git rev-parse "$BASE^{tree}")" = 9fafec1d7f5567e1a4228956d83d622810de8b51
           test "$(git diff --name-status "$BASE" HEAD)" = $'A\t.github/workflows/qualify-pc076-locked-install.yml'
-          test -z "$(git status --porcelain)"
+          tree_status=$(git status --porcelain)
+          test -z "$tree_status"
           test "$GITHUB_RUN_ATTEMPT" = 1
           test "$(uname -s)" = Linux
           test "$(uname -m)" = x86_64
@@ -52,18 +54,89 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          work=$(mktemp -d "$RUNNER_TEMP/pc076-locked.XXXXXXXX")
-          trap 'rm -rf -- "$work"' EXIT
-          receipt="$RUNNER_TEMP/pc076-receipt-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          runner_temp=$(realpath -e "$RUNNER_TEMP")
+          work=$(mktemp -d "$runner_temp/pc076-locked.XXXXXXXX")
+          stage=setup
+          cleanup() {
+            local rc=$?
+            trap - EXIT
+            if [[ "$work" == "$runner_temp"/pc076-locked.* && -d "$work" && ! -L "$work" && -O "$work" && "$(realpath -e "$work")" == "$work" ]]; then
+              # Go module directories may be readonly; change mode only on
+              # owned directories in this validated temporary root, never a
+              # symlink or external filesystem. Preserve the original failure.
+              if ! find "$work" -xdev -type d -uid "$(id -u)" -exec chmod u+rwx {} + || ! rm -rf --one-file-system -- "$work"; then
+                printf 'qualification cleanup failed stage=%s original_exit=%s\n' "$stage" "$rc" >&2
+                exit 1
+              fi
+            else
+              printf 'qualification cleanup refused invalid owned root\n' >&2
+              exit 1
+            fi
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          trap 'printf "qualification failed stage=%s exit=%s line=%s\n" "$stage" "$?" "$LINENO" >&2' ERR
+          log_metadata() {
+            python3 -I - "$1" <<'PYTHON'
+          import hashlib,os,stat,sys
+          try:
+              with open(sys.argv[1],"rb") as f:
+                  info=os.fstat(f.fileno())
+                  if not stat.S_ISREG(info.st_mode):
+                      raise ValueError()
+                  if info.st_size>131072:
+                      print(f"log_bytes={info.st_size} log_status=oversized",file=sys.stderr)
+                      raise SystemExit(1)
+                  payload=f.read(131073)
+                  if len(payload)!=info.st_size:
+                      raise ValueError()
+                  print(f"log_bytes={len(payload)} sha256={hashlib.sha256(payload).hexdigest()} log_status=read",file=sys.stderr)
+          except (OSError,ValueError):
+              print("log_status=unreadable",file=sys.stderr)
+              raise SystemExit(1)
+          PYTHON
+          }
+          require_marker() {
+            local file=$1 marker=$2 missing=$3 rc
+            if grep -Fq -- "$marker" "$file" 2>/dev/null; then
+              return 0
+            else
+              rc=$?
+            fi
+            if test "$rc" -eq 1; then
+              printf 'qualification refused stage=%s reason=%s exit=1\n' "$stage" "$missing" >&2
+            else
+              printf 'qualification refused stage=%s reason=log-read-error grep_exit=%s\n' "$stage" "$rc" >&2
+            fi
+            log_metadata "$file" || true
+            return "$rc"
+          }
+          receipt="$runner_temp/pc076-receipt-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           mkdir -m 0700 "$receipt"
-          mkdir -m 0700 "$work"/{home,config,cache,data,tmp,project,plugins}
+          mkdir -m 0700 "$work"/{home,config,cache,data,tmp,project,plugins,go,go-mod,go-cache}
           wfctl="$RUNNER_TEMP/pc076-wfctl-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/wfctl"
           test -f "$wfctl" && test ! -L "$wfctl"
           test "$(wc -c < "$wfctl")" -eq 154685912
           printf '%s  %s\n' ad4d84a3166be89f380428d7557ec8059a858a6c124ecf0cae474fec4ffda093 "$wfctl" | sha256sum -c -
-          clean=(env -i PATH=/usr/bin:/bin LANG=C LC_ALL=C HOME="$work/home" XDG_CONFIG_HOME="$work/config" XDG_CACHE_HOME="$work/cache" XDG_DATA_HOME="$work/data" TMPDIR="$work/tmp" WFCTL_NO_UPDATE_CHECK=1)
-          test "$("${clean[@]}" "$wfctl" version 2>&1)" = v0.96.2
+          clean=(env -i PATH=/usr/bin:/bin LANG=C LC_ALL=C HOME="$work/home" XDG_CONFIG_HOME="$work/config" XDG_CACHE_HOME="$work/cache" XDG_DATA_HOME="$work/data" TMPDIR="$work/tmp" WFCTL_NO_UPDATE_CHECK=1 GOTOOLCHAIN=local GOWORK=off GOENV=off GOPROXY=off GOSUMDB=off GOPATH="$work/go" GOMODCACHE="$work/go-mod" GOCACHE="$work/go-cache")
           cd "$work/project"
+          stage=version
+          if "${clean[@]}" timeout --kill-after=5s 30s "$wfctl" version > "$work/version.stdout" 2> "$work/version.stderr"; then
+            if ! test "$(wc -c < "$work/version.stdout")" -le 128 || ! test "$(cat "$work/version.stdout")" = v0.96.2 || ! test ! -s "$work/version.stderr"; then
+              printf 'qualification refused stage=version unexpected output\n' >&2
+              log_metadata "$work/version.stdout" || true
+              log_metadata "$work/version.stderr" || true
+              exit 1
+            fi
+          else
+            rc=$?
+            printf 'qualification refused stage=version exit=%s\n' "$rc" >&2
+            log_metadata "$work/version.stdout" || true
+            log_metadata "$work/version.stderr" || true
+            exit "$rc"
+          fi
+          printf 'qualification stage=version exact v0.96.2 exit=0\n'
+          stage=synthetic-lock
           cat > wfctl.yaml <<'MANIFEST'
           version: 1
           plugins:
@@ -90,11 +163,19 @@ jobs:
           cp wfctl.yaml "$receipt/manifest.yaml"
           cp .wfctl-lock.yaml "$receipt/lock.yaml"
           cp registry.yaml "$receipt/registry.yaml"
+          stage=registry-before
           registry_url=https://gocodealone.github.io/workflow-registry/v1/plugins/workflow-plugin-product-capture/manifest.json
           "${clean[@]}" curl --disable --fail --silent --show-error --proto '=https' --max-time 30 --max-filesize 65536 "$registry_url" > "$receipt/registry-before.json"
-          python3 - "$receipt/registry-before.json" <<'PYTHON'
+          python3 -I - "$receipt/registry-before.json" <<'PYTHON'
           import json, sys
-          m=json.load(open(sys.argv[1]))
+          def require(ok, reason):
+              if not ok:
+                  raise SystemExit("registry evidence refused: "+reason)
+          require(sys.flags.optimize==0,"optimized-python")
+          try:
+              m=json.load(open(sys.argv[1]))
+          except (OSError,ValueError):
+              raise SystemExit("registry evidence refused: unreadable-json")
           expected={
               ("darwin","amd64"):"321692a147dc5c2e886dba35a3fdf6268b2261221d1ecdcf10b6adf4a751bb34",
               ("darwin","arm64"):"a246247fd0570603170d08f63cd22445e1e4c6791f7ace9c38b18e0f5011c27e",
@@ -103,56 +184,84 @@ jobs:
               ("windows","amd64"):"9e8522ffbc31023c8482fa1ad8cc526cc008c15ef067931b81c52204c07962a3",
               ("windows","arm64"):"a4250ffd0ed5a0678a5470105e268913da61ac6ecda6791ac4a9645dd9467cb0",
           }
-          assert m["name"]=="workflow-plugin-product-capture" and m["version"]=="0.1.76"
-          assert m["private"] is False and m["type"]=="external" and m["tier"]=="community"
-          assert m["minEngineVersion"]=="0.57.4" and len(m["downloads"])==6
+          require(isinstance(m,dict),"manifest-shape")
+          require(m.get("name")=="workflow-plugin-product-capture" and m.get("version")=="0.1.76","manifest-identity")
+          require(m.get("private") is False and m.get("type")=="external" and m.get("tier")=="community","manifest-scope")
+          require(m.get("minEngineVersion")=="0.57.4" and isinstance(m.get("downloads"),list) and len(m["downloads"])==6,"manifest-downloads")
           seen=set()
           for d in m["downloads"]:
+              require(isinstance(d,dict) and isinstance(d.get("os"),str) and isinstance(d.get("arch"),str),"platform-shape")
               k=(d["os"],d["arch"])
-              assert k not in seen and expected[k]==d["sha256"]
-              assert d["url"]==f"https://github.com/GoCodeAlone/workflow-plugin-product-capture/releases/download/v0.1.76/workflow-plugin-product-capture-{k[0]}-{k[1]}.tar.gz"
+              require(k not in seen,"duplicate-platform")
+              require(k in expected and expected[k]==d.get("sha256"),"platform-digest")
+              require(d.get("url")==f"https://github.com/GoCodeAlone/workflow-plugin-product-capture/releases/download/v0.1.76/workflow-plugin-product-capture-{k[0]}-{k[1]}.tar.gz","platform-url")
               seen.add(k)
-          assert seen==set(expected)
+          require(seen==set(expected),"platform-set")
           PYTHON
-          test -z "$(find "$work/plugins" -mindepth 1 -print -quit)"
+          printf 'qualification stage=registry-before six registry platform pins verified; only runner platform will be installed\n'
+          initial_plugin_entry=$(find "$work/plugins" -mindepth 1 -print -quit)
+          test -z "$initial_plugin_entry"
           for phase in cold warm; do
-            "${clean[@]}" timeout 120s "$wfctl" plugin install --locked --manifest "$work/project/wfctl.yaml" --lock-file "$work/project/.wfctl-lock.yaml" --config "$work/project/registry.yaml" --plugin-dir "$work/plugins" --engine-version v0.93.0 > "$receipt/$phase.log" 2>&1
-            grep -F 'Found in registry "qualified-pages".' "$receipt/$phase.log"
-            grep -F 'Checksum verified.' "$receipt/$phase.log"
+            stage="$phase-install"
+            if "${clean[@]}" timeout --kill-after=5s 120s "$wfctl" plugin install --locked --manifest "$work/project/wfctl.yaml" --lock-file "$work/project/.wfctl-lock.yaml" --config "$work/project/registry.yaml" --plugin-dir "$work/plugins" --engine-version v0.93.0 > "$receipt/$phase.log" 2>&1; then
+              printf 'qualification stage=%s exit=0\n' "$stage"
+            else
+              rc=$?
+              printf 'qualification refused stage=%s exit=%s\n' "$stage" "$rc" >&2
+              log_metadata "$receipt/$phase.log" || true
+              exit "$rc"
+            fi
+            stage="$phase-registry-checksum"
+            require_marker "$receipt/$phase.log" 'Found in registry "qualified-pages".' missing-registry
+            require_marker "$receipt/$phase.log" 'Checksum verified.' missing-checksum
+            stage="$phase-lock-custody"
             cmp wfctl.yaml "$receipt/manifest.yaml"
             cmp .wfctl-lock.yaml "$receipt/lock.yaml"
             cmp registry.yaml "$receipt/registry.yaml"
-            python3 - "$work/plugins" "$receipt/$phase-inventory.json" "$receipt/registry-before.json" <<'PYTHON'
+            stage="$phase-installed-custody"
+            python3 -I - "$work/plugins" "$receipt/$phase-inventory.json" "$receipt/registry-before.json" <<'PYTHON'
           import hashlib,json,pathlib,sys
+          def require(ok, reason):
+              if not ok:
+                  raise SystemExit("installed evidence refused: "+reason)
+          require(sys.flags.optimize==0,"optimized-python")
           root=pathlib.Path(sys.argv[1]); out=pathlib.Path(sys.argv[2]); registry=json.load(open(sys.argv[3]))
-          assert [x.name for x in root.iterdir()]==["product-capture"]
+          require([x.name for x in root.iterdir()]==["product-capture"],"root-inventory")
           result={}
           for p in sorted(root.rglob("*")):
-              assert not p.is_symlink()
+              require(not p.is_symlink(),"symlink")
               if p.is_dir():continue
-              assert p.is_file() and p.stat().st_size<=64*1024*1024
+              require(p.is_file() and p.stat().st_size<=64*1024*1024,"file-type-or-size")
               with p.open("rb") as f: h=hashlib.file_digest(f,"sha256").hexdigest()
               result[str(p.relative_to(root))]={"bytes":p.stat().st_size,"sha256":h}
-          assert result["product-capture/product-capture"]=={"bytes":33390752,"sha256":"d28fa725fc4d4ab661c88ec6117218d3579182eb28665c9bd0b1fefb7f9f429a"}
-          assert result["product-capture/product-capture-provider"]=={"bytes":12955808,"sha256":"c5d69e56952c5221bad8f855bb25b7be7bd4776fa81f06c2ab6c0346bf54848e"}
+          require(result.get("product-capture/product-capture")=={"bytes":33390752,"sha256":"d28fa725fc4d4ab661c88ec6117218d3579182eb28665c9bd0b1fefb7f9f429a"},"plugin-binary")
+          require(result.get("product-capture/product-capture-provider")=={"bytes":12955808,"sha256":"c5d69e56952c5221bad8f855bb25b7be7bd4776fa81f06c2ab6c0346bf54848e"},"provider-binary")
           installed=json.loads((root/"product-capture/plugin.json").read_bytes())
-          assert installed["version"].removeprefix("v")=="0.1.76"
-          assert installed["capabilities"]==registry["capabilities"]
-          assert installed["minEngineVersion"]==registry["minEngineVersion"]
+          require(isinstance(installed.get("version"),str) and installed["version"].removeprefix("v")=="0.1.76","manifest-version")
+          require("capabilities" in installed and "capabilities" in registry and installed["capabilities"]==registry["capabilities"],"manifest-capabilities")
+          require("minEngineVersion" in installed and "minEngineVersion" in registry and installed["minEngineVersion"]==registry["minEngineVersion"],"manifest-engine")
           out.write_text(json.dumps(result,sort_keys=True,indent=2)+"\n")
           PYTHON
           done
+          stage=warm-byte-custody
           cmp "$receipt/cold-inventory.json" "$receipt/warm-inventory.json"
+          stage=registry-after
           "${clean[@]}" curl --disable --fail --silent --show-error --proto '=https' --max-time 30 --max-filesize 65536 "$registry_url" > "$receipt/registry-after.json"
           cmp "$receipt/registry-before.json" "$receipt/registry-after.json"
+          stage=final-receipt
           cd "$GITHUB_WORKSPACE"
-          test -z "$(git status --porcelain)"
-          jq -n --arg repo "$GITHUB_REPOSITORY" --arg base "$BASE" --arg head "$HEAD" --arg workflow_sha "$GITHUB_WORKFLOW_SHA" --arg merge_sha "$GITHUB_SHA" --arg tree "$(git rev-parse 'HEAD^{tree}')" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" '
+          tree_status=$(git status --porcelain)
+          test -z "$tree_status"
+          tree_id=$(git rev-parse 'HEAD^{tree}')
+          [[ "$tree_id" =~ ^[0-9a-f]{40}$ ]]
+          jq -n --arg repo "$GITHUB_REPOSITORY" --arg base "$BASE" --arg head "$HEAD" --arg workflow_sha "$GITHUB_WORKFLOW_SHA" --arg merge_sha "$GITHUB_SHA" --arg tree "$tree_id" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" '
             {repository:$repo,base:$base,head:$head,tree:$tree,workflow_sha:$workflow_sha,merge_sha:$merge_sha,run:$run,attempt:$attempt,cli:"v0.96.2",cli_sha256:"ad4d84a3166be89f380428d7557ec8059a858a6c124ecf0cae474fec4ffda093",plugin:"v0.1.76",locked_install:"cold_and_warm_reinstall_exact",scope:"synthetic public single-plugin; no cache-hit, engine compatibility or service execution claim"}' > "$receipt/receipt.json"
           cd "$receipt"
           sha256sum manifest.yaml lock.yaml registry.yaml registry-before.json registry-after.json cold.log warm.log cold-inventory.json warm-inventory.json receipt.json > checksums.sha256
-          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 11
-          test "$(du -sb . | cut -f1)" -lt 131072
+          receipt_count=$(find . -maxdepth 1 -type f | wc -l)
+          test "$receipt_count" -eq 11
+          receipt_bytes=$(du -sb . | cut -f1)
+          test "$receipt_bytes" -lt 131072
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: pc076-locked-install-${{ github.run_id }}-${{ github.run_attempt }}
