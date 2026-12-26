@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - name: Bind exact public draft source
         env:
@@ -30,7 +30,8 @@ jobs:
           set -euo pipefail
           test "$BASE" = 8f230cebcefeabd1dc29172de79d91338e2e40cf
           test "$(git rev-parse HEAD)" = "$HEAD"
-          test "$(git show -s --format=%P HEAD)" = 3c3f7693c931b7f8e34adbf5894275c8647a49e8
+          test "$(git show -s --format=%P HEAD)" = 5ff5b7ad29f0ec2705e3edfb2ead566518a38c8c
+          test "$(git show -s --format=%P 5ff5b7ad29f0ec2705e3edfb2ead566518a38c8c)" = 3c3f7693c931b7f8e34adbf5894275c8647a49e8
           test "$(git show -s --format=%P 3c3f7693c931b7f8e34adbf5894275c8647a49e8)" = "$BASE"
           test "$(git rev-parse "$BASE^{tree}")" = 9fafec1d7f5567e1a4228956d83d622810de8b51
           test "$(git diff --name-status "$BASE" HEAD)" = $'A\t.github/workflows/qualify-pc076-locked-install.yml'
@@ -122,7 +123,8 @@ jobs:
           cd "$work/project"
           stage=version
           if "${clean[@]}" timeout --kill-after=5s 30s "$wfctl" version > "$work/version.stdout" 2> "$work/version.stderr"; then
-            if ! test "$(wc -c < "$work/version.stdout")" -le 128 || ! test "$(cat "$work/version.stdout")" = v0.96.2 || ! test ! -s "$work/version.stderr"; then
+            # The exact released v0.96.2 CLI handler prints version to stderr.
+            if ! test ! -s "$work/version.stdout" || ! cmp -s "$work/version.stderr" <(printf 'v0.96.2\n'); then
               printf 'qualification refused stage=version unexpected output\n' >&2
               log_metadata "$work/version.stdout" || true
               log_metadata "$work/version.stderr" || true
