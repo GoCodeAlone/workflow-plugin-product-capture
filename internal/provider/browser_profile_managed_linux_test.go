@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -208,9 +209,19 @@ func TestLinuxProcessExecutableIsChromeRecognizesTranslatedChrome(t *testing.T) 
 		t.Skipf("google-chrome is unavailable: %v", err)
 	}
 	profileDir := filepath.Join(t.TempDir(), "chrome-profile")
+	// Use a fresh loopback port rather than a hard-coded shared listener. A
+	// small bind/launch handoff remains, so preserve startup failure evidence.
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command(chromePath,
 		"--headless=new",
-		"--remote-debugging-port=9222",
+		"--remote-debugging-port="+strconv.Itoa(port),
 		"--remote-debugging-address=127.0.0.1",
 		"--user-data-dir="+profileDir,
 		"--no-first-run",
@@ -220,22 +231,13 @@ func TestLinuxProcessExecutableIsChromeRecognizesTranslatedChrome(t *testing.T) 
 		"--disable-dev-shm-usage",
 		"about:blank",
 	)
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start google-chrome: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-	})
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if _, err := os.Lstat(filepath.Join(profileDir, "SingletonLock")); err == nil {
-			break
+	diagnostic, stop := launchOwnedChromeFixture(t, cmd)
+	if err := waitForOwnedChromeSingleton(cmd.Process.Pid, profileDir, 15*time.Second); err != nil {
+		waitErr, cleanupErr := stop()
+		if cleanupErr != nil {
+			t.Fatalf("%v; child wait: %v; cleanup: %v", err, waitErr, cleanupErr)
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("google-chrome did not create SingletonLock")
-		}
-		time.Sleep(25 * time.Millisecond)
+		t.Fatalf("%v; child wait: %v; bounded startup stderr: %q", err, waitErr, diagnostic.String())
 	}
 	matched, err := linuxProcessExecutableIsChrome(cmd.Process.Pid)
 	if err != nil {

@@ -80,6 +80,16 @@ jobs:
               | ([$events[] | select(.Action == "pass")] | length) == 1
                 and ([$events[] | select(.Action == "skip" or .Action == "fail")] | length) == 0
             ' "$work/docs-events.jsonl"
+          # The release hook runs this native Chrome fixture without -race.
+          # Require its exact real pass before an immutable tag; a missing
+          # browser/test or skipped test is not qualification.
+          go test ./internal/provider -run '^TestLinuxProcessExecutableIsChromeRecognizesTranslatedChrome$' -count=1 -json | tee "$work/chrome-events.jsonl"
+          jq -es --arg pkg github.com/GoCodeAlone/workflow-plugin-product-capture/internal/provider \
+            --arg name TestLinuxProcessExecutableIsChromeRecognizesTranslatedChrome '
+              [.[] | select(.Package == $pkg and .Test == $name)] as $events
+              | ([$events[] | select(.Action == "pass")] | length) == 1
+                and ([$events[] | select(.Action == "skip" or .Action == "fail")] | length) == 0
+            ' "$work/chrome-events.jsonl"
           WFCTL_NO_UPDATE_CHECK=1 "$wfctl_bin" plugin validate-contract --for-publish --tag "$CANDIDATE_TAG" .
           test -z "$(git status --porcelain)"
           printf 'Qualified prospective tag %s for exact commit %s\n' "$CANDIDATE_TAG" "$CANDIDATE_REF"
