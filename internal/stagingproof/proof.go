@@ -18,6 +18,7 @@ import (
 
 	"github.com/GoCodeAlone/workflow-plugin-compute-core/protocol"
 	"github.com/GoCodeAlone/workflow-plugin-product-capture/internal/snapshot"
+	"github.com/GoCodeAlone/workflow-plugin-product-capture/internal/taskbinding"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
@@ -607,16 +608,10 @@ func validateSubmittedTask(created, expected protocol.Task) error {
 	if err := created.Validate(); err != nil {
 		return fmt.Errorf("submitted task response: %w", err)
 	}
-	if taskBindingHash(created) != taskBindingHash(expected) {
+	if taskbinding.BindingHash(created) != taskbinding.BindingHash(expected) {
 		return errors.New("submitted task response does not match requested provider task")
 	}
 	return nil
-}
-
-func taskBindingHash(task protocol.Task) string {
-	task.Status = ""
-	task.Signature.Verified = false
-	return protocol.CanonicalHash(task)
 }
 
 func waitForAcceptedProof(ctx context.Context, client *protocol.Client, cfg Config, expected protocol.Task, expectedExecutor protocol.ExecutorRef) (protocol.Task, protocol.ProofReceipt, error) {
@@ -633,7 +628,7 @@ func waitForAcceptedProof(ctx context.Context, client *protocol.Client, cfg Conf
 		}
 		task, found, stalls := snapshot.Task, snapshot.Found, snapshot.Stalls
 		if found {
-			if taskBindingHash(task) != taskBindingHash(expected) {
+			if taskbinding.BindingHash(task) != taskbinding.BindingHash(expected) {
 				return protocol.Task{}, protocol.ProofReceipt{}, errors.New("terminal task does not match submitted provider task")
 			}
 			switch task.Status {
@@ -869,17 +864,11 @@ func validateProofBinding(proof protocol.ProofReceipt, terminal, expected protoc
 	if err := proof.Validate(); err != nil {
 		return fmt.Errorf("accepted proof receipt: %w", err)
 	}
-	if proof.TaskID != expected.ID || proof.OrgID != expected.OrgID || proof.PoolID != expected.PoolID ||
-		proof.PolicyID != expected.PolicyID || proof.InputHash != expected.InputHash || proof.WorkerID != cfg.WorkerID {
-		return errors.New("accepted proof identity does not match submitted task and retained worker")
+	if proof.WorkerID != cfg.WorkerID {
+		return errors.New("accepted proof identity does not match retained worker")
 	}
-	leased := terminal
-	leased.Status = protocol.TaskLeased
-	if proof.TaskHash != protocol.CanonicalHash(leased) {
-		return errors.New("accepted proof task hash does not match leased task")
-	}
-	if proof.DependencyClosureHash != protocol.CanonicalHash(expected.Workload) {
-		return errors.New("accepted proof dependency closure does not match submitted workload")
+	if err := taskbinding.ValidateProofScope(proof, terminal, expected); err != nil {
+		return err
 	}
 	if protocol.CanonicalHash(proof.Executor) != protocol.CanonicalHash(expectedExecutor) {
 		return errors.New("accepted proof executor does not match requested runtime")

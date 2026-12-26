@@ -218,6 +218,20 @@ Configure either `provider_component_ref` plus `provider_component_digest`, or
 the compatibility `provider_image_ref`. `workflow-plugin-compute` should only
 provide generic dispatch/wait/catalog plumbing.
 
+The step binds the task acknowledgement, subsequent task snapshots, and proof
+receipt to the submitted task identity, product, organization, pool, policy,
+input hash, and provider workload. Only Compute's documented absent product-policy
+defaults may be filled by the acknowledgement; its entire canonical identity
+(including timestamp, labels, signature value, policy and resource attributes)
+is pinned for each later snapshot, excluding only status and the signature
+verification marker. It exposes result previews only after an
+accepted, structurally valid receipt matches the leased-task hash and dependency
+closure and records a successful exit. A mismatched response stops the pipeline;
+no preview is returned. `require_proof: false` still permits terminal success
+without a proof, but does not permit a mismatched or rejected proof. These are
+client-side custody checks against the trusted Compute response, not independent
+signature or executor attestation verification.
+
 The provider binary accepts the current wfcompute dynamic-provider envelope and
 additive compute-core runtime metadata for the selected executor, provider
 runtime profile, supported runtime backend report, environment, and limits.
