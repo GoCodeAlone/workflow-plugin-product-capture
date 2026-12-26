@@ -11,7 +11,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func prospectiveReleaseCandidateRun(t *testing.T) string {
+func prospectiveReleaseCandidateSteps(t *testing.T) (string, string) {
 	t.Helper()
 	const path = ".github/workflows/release-candidate.yml"
 	data, err := os.ReadFile(path)
@@ -39,15 +39,24 @@ func prospectiveReleaseCandidateRun(t *testing.T) string {
 	if !ok || len(workflow.Jobs) != 1 || len(workflow.On) != 1 || workflow.On["workflow_dispatch"] == nil || len(workflow.Permissions) != 1 || workflow.Permissions["contents"] != "read" || job.Runner != "ubuntu-latest" || job.Timeout != 12 || len(job.Steps) != 4 {
 		t.Fatal("prospective candidate trigger, permissions, or hosted job changed")
 	}
-	if job.Env["CANDIDATE_REF"] != "${{ inputs.candidate_ref }}" || job.Env["CANDIDATE_TAG"] != "${{ inputs.candidate_tag }}" || job.Env["GOPRIVATE"] != "" || job.Env["GOPROXY"] != "https://proxy.golang.org" || job.Steps[1].With["ref"] != "${{ inputs.candidate_ref }}" || job.Steps[1].With["persist-credentials"] != false || job.Steps[2].With["cache"] != false {
+	if job.Env["CANDIDATE_REF"] != "${{ inputs.candidate_ref }}" || job.Env["CANDIDATE_TAG"] != "${{ inputs.candidate_tag }}" || job.Env["GOPRIVATE"] != "" || job.Env["GOPROXY"] != "https://proxy.golang.org" || job.Steps[1].With["persist-credentials"] != false || job.Steps[2].With["cache"] != false {
 		t.Fatal("candidate identity, anonymous source, or pinned CLI installation changed")
 	}
+	// User input is comparison evidence, never checkout authority. Explicit
+	// event-SHA checkout plus disabled cache avoids privileged untrusted source.
+	if !strings.HasPrefix(job.Steps[1].Uses, "actions/checkout@") || len(job.Steps[1].With) != 2 || job.Steps[1].With["ref"] != "${{ github.sha }}" {
+		t.Fatal("candidate checkout must select only trusted event SHA, never candidate_ref input")
+	}
+	if !strings.HasPrefix(job.Steps[2].Uses, "actions/setup-go@") || job.Steps[2].With["cache"] != false {
+		t.Fatal("candidate setup must not enable cache")
+	}
+
 	for _, want := range []string{`test "$GITHUB_REF" = refs/heads/main`, `test "$CANDIDATE_REF" = "$GITHUB_SHA"`, `^[0-9a-f]{40}$`, `[[ "$CANDIDATE_TAG" =~ ^v`} {
 		if !strings.Contains(job.Steps[0].Run, want) {
 			t.Fatalf("missing required candidate input gate %q", want)
 		}
 	}
-	for _, want := range []string{`test "$(git rev-parse HEAD)" = "$CANDIDATE_REF"`, `test "$(uname -s)" = Linux`, `test "$(uname -m)" = x86_64`, `--proto '=https' --proto-redir '=https'`, `--connect-timeout 10 --max-time 120 --max-filesize 160000000`, `https://github.com/GoCodeAlone/workflow/releases/download/v0.95.1/wfctl-linux-amd64`, `chmod 500 "$wfctl_bin"`, `0cfe81a03163171e69791b9d52ef2836e274d9e0e713f9c476bd295b02834b1c`, `sha256sum -c -`, `WFCTL_NO_UPDATE_CHECK=1 "$wfctl_bin" version`, `go run ./cmd/release-prep --tag "$CANDIDATE_TAG"`, `go test ./internal/conformance -run '^TestCandidateReleaseMetadataAndDocumentation$' -count=1 -json`, `--arg name TestCandidateReleaseMetadataAndDocumentation`, `.Package == $pkg and .Test == $name`, `.Action == "pass"`, `.Action == "skip" or .Action == "fail"`, `WFCTL_NO_UPDATE_CHECK=1 "$wfctl_bin" plugin validate-contract --for-publish --tag "$CANDIDATE_TAG" .`, `test -z "$(git status --porcelain)"`, `Qualified prospective tag %s for exact commit %s`} {
+	for _, want := range []string{`test "$(git rev-parse HEAD)" = "$GITHUB_SHA"`, `test "$(git rev-parse HEAD)" = "$CANDIDATE_REF"`, `test "$(uname -s)" = Linux`, `test "$(uname -m)" = x86_64`, `--proto '=https' --proto-redir '=https'`, `--connect-timeout 10 --max-time 120 --max-filesize 160000000`, `https://github.com/GoCodeAlone/workflow/releases/download/v0.95.1/wfctl-linux-amd64`, `chmod 500 "$wfctl_bin"`, `0cfe81a03163171e69791b9d52ef2836e274d9e0e713f9c476bd295b02834b1c`, `sha256sum -c -`, `WFCTL_NO_UPDATE_CHECK=1 "$wfctl_bin" version`, `go run ./cmd/release-prep --tag "$CANDIDATE_TAG"`, `go test ./internal/conformance -run '^TestCandidateReleaseMetadataAndDocumentation$' -count=1 -json`, `--arg name TestCandidateReleaseMetadataAndDocumentation`, `.Package == $pkg and .Test == $name`, `.Action == "pass"`, `.Action == "skip" or .Action == "fail"`, `WFCTL_NO_UPDATE_CHECK=1 "$wfctl_bin" plugin validate-contract --for-publish --tag "$CANDIDATE_TAG" .`, `test -z "$(git status --porcelain)"`, `Qualified prospective tag %s for exact commit %s`} {
 		if !strings.Contains(job.Steps[3].Run, want) {
 			t.Fatalf("missing pretag validation evidence %q", want)
 		}
@@ -67,18 +76,18 @@ func prospectiveReleaseCandidateRun(t *testing.T) string {
 	if hash < 0 || chmod <= hash || version <= chmod {
 		t.Fatal("the independently pinned checksum must precede executable mode and first execution")
 	}
-	return run
+	return job.Steps[0].Run, run
 }
 
 func TestProspectiveReleaseCandidateIsReadOnlyAndExact(t *testing.T) {
-	prospectiveReleaseCandidateRun(t)
+	prospectiveReleaseCandidateSteps(t)
 }
 
 func TestProspectiveReleaseCandidateRejectsDownloadedImpostorBeforeExecution(t *testing.T) {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		t.Skip("exact hosted Linux amd64 release-candidate fixture")
 	}
-	run := prospectiveReleaseCandidateRun(t)
+	_, run := prospectiveReleaseCandidateSteps(t)
 	root := t.TempDir()
 	bin := filepath.Join(root, "bin")
 	if err := os.Mkdir(bin, 0700); err != nil {
@@ -121,12 +130,41 @@ exit 99
 	cmd := exec.Command("bash", "-c", run)
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+root,
-		"CANDIDATE_REF="+strings.Repeat("a", 40), "CANDIDATE_TAG=v0.2.0", "EXECUTION_MARKER="+marker)
+		"CANDIDATE_REF="+strings.Repeat("a", 40), "GITHUB_SHA="+strings.Repeat("a", 40), "CANDIDATE_TAG=v0.2.0", "EXECUTION_MARKER="+marker)
 	out, err := cmd.CombinedOutput()
 	if err == nil || !strings.Contains(string(out), "FAILED") {
 		t.Fatalf("expected real checksum refusal before execution: %v\n%s", err, out)
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("unverified binary or Go validation executed: %v", err)
+	}
+}
+
+func TestProspectiveReleaseCandidateInputMustMatchMainEventBeforeCheckout(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("bash workflow precheck fixture")
+	}
+	gate, _ := prospectiveReleaseCandidateSteps(t)
+	exact := strings.Repeat("a", 40)
+	for _, tc := range []struct {
+		name, ref, sha, candidate, tag string
+		want                           bool
+	}{
+		{"valid", "refs/heads/main", exact, exact, "v0.1.73", true},
+		{"wrong ref", "refs/heads/feature", exact, exact, "v0.1.73", false},
+		{"different candidate", "refs/heads/main", exact, strings.Repeat("b", 40), "v0.1.73", false},
+		{"malformed candidate", "refs/heads/main", exact, "main", "v0.1.73", false},
+		{"injection candidate", "refs/heads/main", exact, "$(echo injected)", "v0.1.73", false},
+		{"invalid tag", "refs/heads/main", exact, exact, "latest", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Actual workflow shell with marker only after gate, no checkout/network.
+			cmd := exec.Command("bash", "-c", gate+"\nprintf 'checkout-permitted\\n'\n")
+			cmd.Env = append(os.Environ(), "GITHUB_REF="+tc.ref, "GITHUB_SHA="+tc.sha, "CANDIDATE_REF="+tc.candidate, "CANDIDATE_TAG="+tc.tag)
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != tc.want || strings.Contains(string(out), "checkout-permitted") != tc.want {
+				t.Fatalf("unexpected precheckout gate result: err=%v output=%s", err, out)
+			}
+		})
 	}
 }
