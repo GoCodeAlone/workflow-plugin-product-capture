@@ -50,16 +50,17 @@ Compute Core SDK 0.9.3. Existing deployments retain their verified browser
 runtime digest or component binding until a new release completes its runtime
 conformance and the independently verified new digest is explicitly adopted.
 
-The current source candidate v0.1.75 retains Workflow 0.95.1 and
-Compute Core 0.9.4 from the preceding published release; it also corrects
-acknowledgement-to-proof custody and qualifies the native Chrome readiness
-fixture before tagging, and adds exact immutable release asset custody
-before Registry notification. It is not evidence of publication or
-BuyMyWishlist deployment. Tag release validation uses wfctl 0.95.1, and the
-nonpublishing compatibility matrix also retains 0.74.6, 0.88.3 and 0.93.1
-against the same plugin binary. This dependency and release-metadata update
-does not change the declared engine compatibility floor or provider contract;
-normal runtime qualification remains required.
+The prospective source candidate v0.1.76 adopts Workflow 0.96.2 and
+Compute Core 0.12.1. Existing task acknowledgement and proof custody checks
+remain in place; the upgraded control client adds stricter response decoding,
+bounded JSON responses, and refusal of redirects. Consumer compatibility
+tests cover legacy and optional attempt-aware receipts without asserting new
+server-side lease authority. Release validation uses wfctl 0.96.2 with an
+independently pinned, cache-free installer; the nonpublishing compatibility
+matrix retains 0.74.6, 0.88.3, 0.93.1 and 0.95.1 against the same plugin binary.
+This source candidate does not establish publication or BuyMyWishlist
+deployment, change the declared engine compatibility floor or provider
+contract, or replace native Chrome/runtime and immutable asset qualification.
 
 ## Preparing an immutable release tag
 
@@ -68,7 +69,7 @@ reviewed release candidate, stamp and check that exact tag with the existing
 release-prep command:
 
 ```sh
-tag=v0.1.75 # replace with the intended unused release tag
+tag=v0.1.76 # replace with the intended unused release tag
 go run ./cmd/release-prep --tag "$tag" --write
 go run ./cmd/release-prep --tag "$tag"
 # Align the current-target examples in README.md and docs/buymywishlist-live-usage.md.
@@ -223,7 +224,7 @@ a published image or an observed BuyMyWishlist deployment:
 
 ```sh
 go run ./cmd/browser-runtime-conformance \
-  --image product-capture:v0.1.75 \
+  --image product-capture:v0.1.76 \
   --output /tmp/product-capture-conformance.json
 ```
 
