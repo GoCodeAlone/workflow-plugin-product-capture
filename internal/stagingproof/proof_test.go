@@ -1126,6 +1126,32 @@ func TestRunRejectsMismatchedSubmittedTaskFields(t *testing.T) {
 	}
 }
 
+// A submission failure is ambiguous remote custody, not a read retry. Keep
+// the existing bounded capacity/read retries but never replay a failed POST.
+func TestRunDoesNotReplayUnacknowledgedSubmission(t *testing.T) {
+	fixture := newComputeFixture(t)
+	fixture.transientFailures = map[string]int{"POST /v1/tasks": 1}
+	server := httptest.NewServer(fixture)
+	t.Cleanup(server.Close)
+	if _, err := Run(t.Context(), testConfig(t, server.URL)); err == nil {
+		t.Fatal("unacknowledged submission reported success")
+	}
+	fixture.mu.Lock()
+	defer fixture.mu.Unlock()
+	submits := 0
+	for _, request := range fixture.requests {
+		if submits != 0 {
+			t.Fatalf("unacknowledged submission caused post-submit request %q", request)
+		}
+		if request == "POST /v1/tasks" {
+			submits++
+		}
+	}
+	if submits != 1 || len(fixture.submitted) != 0 {
+		t.Fatalf("unacknowledged submission replayed or attributed: submits=%d accepted=%d", submits, len(fixture.submitted))
+	}
+}
+
 func TestRunRejectsMismatchedTerminalTaskFields(t *testing.T) {
 	tests := map[string]func(*protocol.Task){
 		"timeout":         func(task *protocol.Task) { task.TimeoutSeconds++ },

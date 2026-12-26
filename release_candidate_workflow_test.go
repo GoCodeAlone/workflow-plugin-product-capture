@@ -56,7 +56,7 @@ func prospectiveReleaseCandidateSteps(t *testing.T) (string, string) {
 			t.Fatalf("missing required candidate input gate %q", want)
 		}
 	}
-	for _, want := range []string{`test "$(git rev-parse HEAD)" = "$GITHUB_SHA"`, `test "$(git rev-parse HEAD)" = "$CANDIDATE_REF"`, `test "$(uname -s)" = Linux`, `test "$(uname -m)" = x86_64`, `--proto '=https' --proto-redir '=https'`, `--connect-timeout 10 --max-time 120 --max-filesize 160000000`, `https://github.com/GoCodeAlone/workflow/releases/download/v0.95.1/wfctl-linux-amd64`, `chmod 500 "$wfctl_bin"`, `0cfe81a03163171e69791b9d52ef2836e274d9e0e713f9c476bd295b02834b1c`, `sha256sum -c -`, `WFCTL_NO_UPDATE_CHECK=1 "$wfctl_bin" version`, `go run ./cmd/release-prep --tag "$CANDIDATE_TAG"`, `go test ./internal/conformance -run '^TestCandidateReleaseMetadataAndDocumentation$' -count=1 -json`, `--arg name TestCandidateReleaseMetadataAndDocumentation`, `go test ./internal/provider -run '^TestLinuxProcessExecutableIsChromeRecognizesTranslatedChrome$' -count=1 -json`, `--arg pkg github.com/GoCodeAlone/workflow-plugin-product-capture/internal/provider`, `--arg name TestLinuxProcessExecutableIsChromeRecognizesTranslatedChrome`, `"$work/chrome-events.jsonl"`, `.Package == $pkg and .Test == $name`, `.Action == "pass"`, `.Action == "skip" or .Action == "fail"`, `WFCTL_NO_UPDATE_CHECK=1 "$wfctl_bin" plugin validate-contract --for-publish --tag "$CANDIDATE_TAG" .`, `test -z "$(git status --porcelain)"`, `Qualified prospective tag %s for exact commit %s`} {
+	for _, want := range []string{`test "$(git rev-parse HEAD)" = "$GITHUB_SHA"`, `test "$(git rev-parse HEAD)" = "$CANDIDATE_REF"`, `test "$(uname -s)" = Linux`, `test "$(uname -m)" = x86_64`, `--proto '=https' --proto-redir '=https'`, `--connect-timeout 10 --max-time 120 --max-filesize 160000000`, `https://github.com/GoCodeAlone/workflow/releases/download/v0.96.2/wfctl-linux-amd64`, `chmod 500 "$wfctl_bin"`, `ad4d84a3166be89f380428d7557ec8059a858a6c124ecf0cae474fec4ffda093`, `sha256sum -c -`, `WFCTL_NO_UPDATE_CHECK=1 "$wfctl_bin" version`, `= v0.96.2`, `go run ./cmd/release-prep --tag "$CANDIDATE_TAG"`, `go test ./internal/conformance -run '^TestCandidateReleaseMetadataAndDocumentation$' -count=1 -json`, `--arg name TestCandidateReleaseMetadataAndDocumentation`, `go test ./internal/provider -run '^TestLinuxProcessExecutableIsChromeRecognizesTranslatedChrome$' -count=1 -json`, `--arg pkg github.com/GoCodeAlone/workflow-plugin-product-capture/internal/provider`, `--arg name TestLinuxProcessExecutableIsChromeRecognizesTranslatedChrome`, `"$work/chrome-events.jsonl"`, `.Package == $pkg and .Test == $name`, `.Action == "pass"`, `.Action == "skip" or .Action == "fail"`, `WFCTL_NO_UPDATE_CHECK=1 "$wfctl_bin" plugin validate-contract --for-publish --tag "$CANDIDATE_TAG" .`, `test -z "$(git status --porcelain)"`, `Qualified prospective tag %s for exact commit %s`} {
 		if !strings.Contains(job.Steps[3].Run, want) {
 			t.Fatalf("missing pretag validation evidence %q", want)
 		}
@@ -109,7 +109,7 @@ while [[ $# -gt 0 ]]; do
     cat > "$2" <<'IMPOSTOR'
 #!/usr/bin/env bash
 printf 'ran' > "$EXECUTION_MARKER"
-printf 'v0.95.1\n'
+printf 'v0.96.2\n'
 IMPOSTOR
     exit 0
   fi

@@ -18,8 +18,35 @@ func TestReleaseWorkflowUsesGlobalDispatchToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	workflow := string(data)
-	if !strings.Contains(workflow, "WFCTL_VERSION: v0.95.1") {
-		t.Fatal("release validation must use the qualified wfctl v0.95.1")
+	var parsed struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				Uses string         `yaml:"uses"`
+				With map[string]any `yaml:"with"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(data, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	installers := 0
+	for job, definition := range parsed.Jobs {
+		for _, step := range definition.Steps {
+			if !strings.HasPrefix(step.Uses, "GoCodeAlone/setup-wfctl@") {
+				continue
+			}
+			installers++
+			if job != "release" || step.Uses != "GoCodeAlone/setup-wfctl@2e0915cc52dc050bd004dd2116ee151f5c243de7" ||
+				len(step.With) != 5 || step.With["version"] != "v0.96.2" ||
+				step.With["install-dir"] != "${{ runner.temp }}/wfctl-bin" ||
+				step.With["expected-sha256"] != "ad4d84a3166be89f380428d7557ec8059a858a6c124ecf0cae474fec4ffda093" ||
+				step.With["use-cache"] != "false" || step.With["skip-update"] != true {
+				t.Fatal("release must use the exact independently pinned cache-free wfctl installer")
+			}
+		}
+	}
+	if installers != 1 {
+		t.Fatal("release requires exactly one qualified wfctl installer")
 	}
 	if !strings.Contains(workflow, "token: ${{ secrets.REPO_DISPATCH_TOKEN }}") {
 		t.Fatal("release workflow must use globally configured REPO_DISPATCH_TOKEN for repository_dispatch")
@@ -71,6 +98,23 @@ func TestCIWorkflowChecksReleaseManifest(t *testing.T) {
 	workflow := string(data)
 	if !strings.Contains(workflow, "go run ./cmd/release-prep") {
 		t.Fatal("CI workflow must check plugin.json release metadata consistency")
+	}
+	// Retain the independently pinned older engine compatibility probes and
+	// append the current release against the very same built plugin binary.
+	_, after, ok := strings.Cut(workflow, "done <<'TOOLS'\n")
+	if !ok {
+		t.Fatal("missing exact wfctl compatibility matrix")
+	}
+	matrix, _, ok := strings.Cut(after, "          TOOLS\n")
+	want := strings.Join([]string{
+		"v0.74.6 e471470fbf82bcf9bb11de338b727b0c38b426c955f1740e0d6e88eca604436a",
+		"v0.88.3 0294b30a8057aa50d4a57ebc65063b29a722b9027ed99a44f6f2353aece6df33",
+		"v0.93.1 4832a5e4b00509561268ae1ec5867cc04671d530afb575c7dd4462d5238329ce",
+		"v0.95.1 0cfe81a03163171e69791b9d52ef2836e274d9e0e713f9c476bd295b02834b1c",
+		"v0.96.2 ad4d84a3166be89f380428d7557ec8059a858a6c124ecf0cae474fec4ffda093",
+	}, "\n")
+	if !ok || strings.ReplaceAll(strings.TrimSpace(matrix), "\n          ", "\n") != want {
+		t.Fatal("wfctl compatibility matrix must retain all exact independent pins")
 	}
 	assertWorkflowUsesPinnedActions(t, ".github/workflows/ci.yml", workflow)
 }
