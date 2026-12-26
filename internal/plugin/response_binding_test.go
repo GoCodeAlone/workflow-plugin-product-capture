@@ -56,6 +56,8 @@ type bindingCase struct {
 	proofFromSnapshot bool
 	mutateSnapshot    func(*protocol.Task)
 	mutateProof       func(*protocol.ProofReceipt)
+	ackFailure        string
+	proofAttempt      string
 	wantRefusal       bool
 	allowMissingProof bool
 	noProofRead       bool
@@ -63,7 +65,14 @@ type bindingCase struct {
 
 func bindingCases() []bindingCase {
 	return []bindingCase{
-		{name: "valid"},
+		{name: "valid"}, // Existing legacy receipt omits the optional attempt ID.
+		{name: "valid-optional-attempt-id", proofAttempt: strings.Repeat("a", 64)},
+		{name: "invalid-attempt-id", proofAttempt: "not-an-attempt", wantRefusal: true},
+		{name: "invalid-ack-status", mutateAck: func(t *protocol.Task) { t.Status = "" }, wantRefusal: true, noProofRead: true},
+		{name: "duplicate-ack-object", ackFailure: "duplicate", wantRefusal: true, noProofRead: true},
+		{name: "redirect-ack-one-shot", ackFailure: "redirect", wantRefusal: true, noProofRead: true},
+		{name: "advertised-length-ack-one-shot", ackFailure: "advertised-length", wantRefusal: true, noProofRead: true},
+		{name: "unavailable-ack-one-shot", ackFailure: "unavailable", wantRefusal: true, noProofRead: true},
 		{name: "valid-server-normalized-ack", normalizeAck: true},
 		{name: "stale-ack-requested-at", mutateAck: func(t *protocol.Task) { t.RequestedAt = t.RequestedAt.Add(-time.Hour) }, wantRefusal: true, noProofRead: true},
 		{name: "stale-ack-signature", mutateAck: func(t *protocol.Task) { t.Signature.Value = "old-signature" }, wantRefusal: true, noProofRead: true},
@@ -107,17 +116,22 @@ func bindingCases() []bindingCase {
 	}
 }
 
-func bindingFixture(t *testing.T, tc bindingCase) (map[string]any, func() int) {
+type bindingReads struct {
+	submits, snapshots, proofs, redirects int
+}
+
+func bindingFixture(t *testing.T, tc bindingCase) (map[string]any, func() bindingReads) {
 	t.Helper()
 	var mu sync.Mutex
 	var submitted, canonical, observed protocol.Task
-	var proofReads int
+	var reads bindingReads
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/tasks":
+			reads.submits++
 			if err := json.NewDecoder(r.Body).Decode(&submitted); err != nil {
 				t.Error(err)
 				http.Error(w, "bad fixture", 400)
@@ -136,9 +150,35 @@ func bindingFixture(t *testing.T, tc bindingCase) (map[string]any, func() int) {
 				tc.mutateAck(&ack)
 			}
 			canonical = ack
+			switch tc.ackFailure {
+			case "redirect":
+				// A 307 can replay the original request body. The redirect
+				// target below is deliberately observable and never trusted.
+				http.Redirect(w, r, "/redirect-target", http.StatusTemporaryRedirect)
+				return
+			case "unavailable":
+				http.Error(w, "fixture unavailable", http.StatusServiceUnavailable)
+				return
+			case "duplicate":
+				payload, err := json.Marshal(ack)
+				if err != nil {
+					t.Error(err)
+					http.Error(w, "bad fixture", http.StatusInternalServerError)
+					return
+				}
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(`{"task":` + string(payload) + `,"task":` + string(payload) + `}`))
+				return
+			case "advertised-length":
+				// Advertise more than Core's default 32 MiB ceiling without
+				// allocating or sending a large response in each parity case.
+				// This checks the header preflight only; Core covers actual streamed bounds.
+				w.Header().Set("Content-Length", "33554433")
+			}
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{"task": ack})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/tasks":
+			reads.snapshots++
 			// Deeply detach mutable provider fields from the exact submitted task.
 			payload, _ := json.Marshal(canonical)
 			var snapshot protocol.Task
@@ -154,7 +194,12 @@ func bindingFixture(t *testing.T, tc bindingCase) (map[string]any, func() int) {
 			observed = snapshot
 			_ = json.NewEncoder(w).Encode(map[string]any{"tasks": []protocol.Task{snapshot}, "stalls": []any{}})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/proofs":
-			proofReads++
+			reads.proofs++
+			if tc.proofAttempt != "" && r.Header.Get("X-Workflow-Compute-Lease-Attempt-Binding") != "v1" {
+				t.Error("attempt-aware proof read did not negotiate the wire version")
+				http.Error(w, "bad fixture", http.StatusBadRequest)
+				return
+			}
 			if tc.allowMissingProof {
 				_ = json.NewEncoder(w).Encode(map[string]any{"proofs": []protocol.ProofReceipt{}})
 				return
@@ -170,7 +215,40 @@ func bindingFixture(t *testing.T, tc bindingCase) (map[string]any, func() int) {
 					proof.AgentSignature = protocol.SoftwareAgentProofSignature(proof)
 				}
 			}
+			if tc.proofAttempt != "" {
+				// Supply the optional ID on the wire. Decode it into the
+				// dependency's receipt type before signing, so the upgraded
+				// Core includes the field in the synthetic signature. This is
+				// an observed receipt, not host-side attempt authority.
+				payload, err := json.Marshal(proof)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				var wire map[string]json.RawMessage
+				if err := json.Unmarshal(payload, &wire); err != nil {
+					t.Error(err)
+					return
+				}
+				wire["lease_attempt_id"], _ = json.Marshal(tc.proofAttempt)
+				payload, err = json.Marshal(wire)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if err := json.Unmarshal(payload, &proof); err != nil {
+					t.Error(err)
+					return
+				}
+				wire["agent_signature"], _ = json.Marshal(protocol.SoftwareAgentProofSignature(proof))
+				_ = json.NewEncoder(w).Encode(map[string]any{"proofs": []map[string]json.RawMessage{wire}})
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"proofs": []protocol.ProofReceipt{proof}})
+		case r.URL.Path == "/redirect-target":
+			reads.redirects++
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"task": canonical})
 		default:
 			t.Errorf("unexpected fixture request: %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
@@ -184,28 +262,37 @@ func bindingFixture(t *testing.T, tc bindingCase) (map[string]any, func() int) {
 	cfg["id"] = "shared-task-id"
 	cfg["poll_interval"] = "1ms"
 	cfg["wait_timeout"] = "100ms"
-	return cfg, func() int { mu.Lock(); defer mu.Unlock(); return proofReads }
+	return cfg, func() bindingReads { mu.Lock(); defer mu.Unlock(); return reads }
 }
 
-func requireBindingResult(t *testing.T, tc bindingCase, result *sdk.StepResult, reads int) {
+func requireBindingResult(t *testing.T, tc bindingCase, result *sdk.StepResult, reads bindingReads) {
 	t.Helper()
+	if reads.submits != 1 || reads.redirects != 0 {
+		t.Fatalf("submission repeated or redirected: %+v", reads)
+	}
+	if (tc.ackFailure != "" || tc.mutateAck != nil) && (reads.snapshots != 0 || reads.proofs != 0) {
+		t.Fatalf("unqualified acknowledgement caused downstream reads: %+v", reads)
+	}
 	if tc.wantRefusal {
 		if !result.StopPipeline || result.Output["error"] == nil || result.Output["title"] != nil || result.Output["result_preview"] != nil {
 			t.Fatalf("cross-scope or unqualified receipt accepted/exposed: %+v", result.Output)
 		}
-		if tc.noProofRead && reads != 0 {
-			t.Fatalf("unbound task caused %d proof reads", reads)
+		if tc.ackFailure == "advertised-length" && result.Output["error"] != "JSON response exceeds configured byte limit" {
+			t.Fatalf("advertised-length refusal must occur at Core's header preflight, not an unexpected EOF: %v", result.Output["error"])
+		}
+		if tc.noProofRead && reads.proofs != 0 {
+			t.Fatalf("unbound task caused %d proof reads", reads.proofs)
 		}
 		return
 	}
 	if tc.allowMissingProof {
-		if result.StopPipeline || result.Output["status"] != "succeeded" || result.Output["result_preview"] != nil || reads != 1 {
-			t.Fatalf("optional proof behavior changed: %+v reads=%d", result.Output, reads)
+		if result.StopPipeline || result.Output["status"] != "succeeded" || result.Output["result_preview"] != nil || reads.proofs != 1 {
+			t.Fatalf("optional proof behavior changed: %+v reads=%d", result.Output, reads.proofs)
 		}
 		return
 	}
-	if result.StopPipeline || result.Output["title"] != "synthetic scoped result" || result.Output["requires_user_confirmation"] != false || reads != 1 {
-		t.Fatalf("valid bound receipt changed: %+v reads=%d", result.Output, reads)
+	if result.StopPipeline || result.Output["title"] != "synthetic scoped result" || result.Output["requires_user_confirmation"] != false || reads.proofs != 1 {
+		t.Fatalf("valid bound receipt changed: %+v reads=%d", result.Output, reads.proofs)
 	}
 }
 

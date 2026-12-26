@@ -59,14 +59,14 @@ jobs:
           # bytes before making the downloaded tool executable or invoking it.
           curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
             --connect-timeout 10 --max-time 120 --max-filesize 160000000 \
-            https://github.com/GoCodeAlone/workflow/releases/download/v0.95.1/wfctl-linux-amd64 \
+            https://github.com/GoCodeAlone/workflow/releases/download/v0.96.2/wfctl-linux-amd64 \
             -o "$wfctl_bin"
           test -f "$wfctl_bin"
           test ! -L "$wfctl_bin"
-          printf '%s  %s\n' 0cfe81a03163171e69791b9d52ef2836e274d9e0e713f9c476bd295b02834b1c "$wfctl_bin" | sha256sum -c -
+          printf '%s  %s\n' ad4d84a3166be89f380428d7557ec8059a858a6c124ecf0cae474fec4ffda093 "$wfctl_bin" | sha256sum -c -
           chmod 500 "$wfctl_bin"
           test -x "$wfctl_bin"
-          test "$(WFCTL_NO_UPDATE_CHECK=1 "$wfctl_bin" version 2>&1)" = v0.95.1
+          test "$(WFCTL_NO_UPDATE_CHECK=1 "$wfctl_bin" version 2>&1)" = v0.96.2
           # These are the same check-only publication commands as GoReleaser's
           # before hooks. The intended future tag is explicit, not inferred
           # from plugin.json; stale source metadata must fail before tagging.
