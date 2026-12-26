@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/GoCodeAlone/workflow-plugin-compute-core/protocol"
+	"github.com/GoCodeAlone/workflow-plugin-product-capture/internal/taskbinding"
 	sdk "github.com/GoCodeAlone/workflow/plugin/external/sdk"
 )
 
@@ -194,11 +195,15 @@ func (s *productCaptureStep) Execute(ctx context.Context, _ map[string]any, _ ma
 	if err := workload.Validate(); err != nil {
 		return errorResult(err.Error()), nil
 	}
-	task, err := client.SubmitTask(ctx, buildTask(s.config.taskConfig, workload))
+	expected := buildTask(s.config.taskConfig, workload)
+	task, err := client.SubmitTask(ctx, expected)
 	if err != nil {
 		return errorResult(err.Error()), nil
 	}
-	output, err := s.waitForProductCapture(ctx, client, task.ID, workload.Provider)
+	if err := taskbinding.ValidateAcknowledgement(task, expected); err != nil {
+		return errorResult(err.Error()), nil
+	}
+	output, err := s.waitForProductCapture(ctx, client, task)
 	if err != nil {
 		return errorResult(err.Error()), nil
 	}
@@ -234,7 +239,9 @@ func (s *productCaptureStep) productCaptureProviderConfig() protocol.ProviderCon
 	return cfg
 }
 
-func (s *productCaptureStep) waitForProductCapture(ctx context.Context, client *protocol.Client, taskID string, submittedProvider *protocol.ProviderWorkload) (map[string]any, error) {
+func (s *productCaptureStep) waitForProductCapture(ctx context.Context, client *protocol.Client, expected protocol.Task) (map[string]any, error) {
+	taskID := expected.ID
+	submittedProvider := expected.Workload.Provider
 	pollInterval := durationOrDefault(s.config.PollInterval, time.Second)
 	timeout := durationOrDefault(s.config.WaitTimeout, 5*time.Minute)
 	waitCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -246,6 +253,9 @@ func (s *productCaptureStep) waitForProductCapture(ctx context.Context, client *
 		}
 		if !found {
 			return nil, fmt.Errorf("task %q not found", taskID)
+		}
+		if err := taskbinding.ValidateSnapshot(task, expected); err != nil {
+			return nil, err
 		}
 		actionableStalls := actionableStalls(stalls, s.requireProof())
 		if task.Status == protocol.TaskFailed || task.Status == protocol.TaskStalled || task.Status == protocol.TaskCanceled || len(actionableStalls) > 0 {
@@ -265,11 +275,20 @@ func (s *productCaptureStep) waitForProductCapture(ctx context.Context, client *
 			output := taskOutput(task)
 			addProviderProvenance(output, submittedProvider)
 			if hasProof {
+				if err := taskbinding.ValidateProofScope(proof, task, expected); err != nil {
+					return nil, err
+				}
+				if proof.Verifier.Status != protocol.VerificationAccepted {
+					output["error"] = "task proof was not accepted"
+					return output, nil
+				}
+				if err := proof.Validate(); err != nil {
+					return nil, errors.New("accepted proof receipt is invalid")
+				}
+				if proof.ExitCode != 0 {
+					return nil, errors.New("accepted proof records unsuccessful execution")
+				}
 				addProofOutput(output, proof)
-			}
-			if hasProof && proof.Verifier.Status != protocol.VerificationAccepted {
-				output["error"] = fmt.Sprintf("task %q proof %q is %s", task.ID, proof.ID, proof.Verifier.Status)
-				return output, nil
 			}
 			if hasProof || !s.requireProof() {
 				return output, nil

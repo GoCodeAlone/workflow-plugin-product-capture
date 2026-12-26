@@ -69,14 +69,11 @@ func TestProductCaptureStepDispatchesDynamicURLAndReturnsPreview(t *testing.T) {
 			if taskCalls > 1 {
 				status = protocol.TaskSucceeded
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"tasks": []protocol.Task{{
-				ID:     submitted.ID,
-				OrgID:  submitted.OrgID,
-				PoolID: submitted.PoolID,
-				Status: status,
-			}}, "stalls": []any{}})
+			snapshot := submitted
+			snapshot.Status = status
+			_ = json.NewEncoder(w).Encode(map[string]any{"tasks": []protocol.Task{snapshot}, "stalls": []any{}})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/proofs":
-			proof := proofReceipt(submitted.ID)
+			proof := validBindingProof(submitted)
 			proof.ResultPreview = map[string]any{
 				"title":                      "Xbox Series X",
 				"seller":                     "Sole Providers",
@@ -182,14 +179,11 @@ func TestProductCaptureStepDispatchesPromotedComponentRuntime(t *testing.T) {
 			if taskCalls > 1 {
 				status = protocol.TaskSucceeded
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"tasks": []protocol.Task{{
-				ID:     submitted.ID,
-				OrgID:  submitted.OrgID,
-				PoolID: submitted.PoolID,
-				Status: status,
-			}}, "stalls": []any{}})
+			snapshot := submitted
+			snapshot.Status = status
+			_ = json.NewEncoder(w).Encode(map[string]any{"tasks": []protocol.Task{snapshot}, "stalls": []any{}})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/proofs":
-			_ = json.NewEncoder(w).Encode(map[string]any{"proofs": []protocol.ProofReceipt{proofReceipt(submitted.ID)}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"proofs": []protocol.ProofReceipt{validBindingProof(submitted)}})
 		default:
 			t.Fatalf("request: %s %s", r.Method, r.URL.Path)
 		}
@@ -246,9 +240,9 @@ func TestProductCaptureStepReturnsCanceledTaskWithProvenance(t *testing.T) {
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{"task": submitted})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/tasks":
-			_ = json.NewEncoder(w).Encode(map[string]any{"tasks": []protocol.Task{{
-				ID: submitted.ID, OrgID: submitted.OrgID, PoolID: submitted.PoolID, Status: protocol.TaskCanceled,
-			}}, "stalls": []any{}})
+			snapshot := submitted
+			snapshot.Status = protocol.TaskCanceled
+			_ = json.NewEncoder(w).Encode(map[string]any{"tasks": []protocol.Task{snapshot}, "stalls": []any{}})
 		default:
 			t.Fatalf("unexpected request after cancellation: %s %s", r.Method, r.URL.Path)
 		}
@@ -387,19 +381,6 @@ func runtimeSecrets() map[string]any {
 	return map[string]any{
 		"secrets": map[string]any{
 			"compute-token": "token",
-		},
-	}
-}
-
-func proofReceipt(taskID string) protocol.ProofReceipt {
-	return protocol.ProofReceipt{
-		ID:           "proof-1",
-		TaskID:       taskID,
-		WorkerID:     "worker-1",
-		ArtifactHash: "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-		Verifier: protocol.VerifierResult{
-			Status:   protocol.VerificationAccepted,
-			Provider: "artifact-hash",
 		},
 	}
 }
