@@ -141,3 +141,36 @@ func sampleManifest() Manifest {
 		},
 	}
 }
+
+func TestProspectiveCheckOnlyRejectsWrongTagAndStaleURLs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "plugin.json")
+	prepared, err := Prepare(sampleManifest(), "v0.2.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(path, prepared); err != nil {
+		t.Fatal(err)
+	}
+	assertCheck := func(tag string, wantError string) {
+		t.Helper()
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = Run(Options{ManifestPath: path, Tag: tag})
+		if wantError == "" && err != nil || wantError != "" && (err == nil || !strings.Contains(err.Error(), wantError)) {
+			t.Fatalf("check tag %s: %v, want %q", tag, err, wantError)
+		}
+		after, err := os.ReadFile(path)
+		if err != nil || string(after) != string(before) {
+			t.Fatalf("check-only invocation changed manifest: %v", err)
+		}
+	}
+	assertCheck("v0.2.0", "")
+	assertCheck("v0.2.1", "plugin.json.version")
+	prepared.Downloads[5].URL = strings.Replace(prepared.Downloads[5].URL, "/v0.2.0/", "/v0.1.9/", 1)
+	if err := Write(path, prepared); err != nil {
+		t.Fatal(err)
+	}
+	assertCheck("v0.2.0", "plugin.json.downloads[5]")
+}

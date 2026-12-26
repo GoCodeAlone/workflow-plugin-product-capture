@@ -50,7 +50,7 @@ Compute Core SDK 0.9.3. Existing deployments retain their verified browser
 runtime digest or component binding until a new release completes its runtime
 conformance and the independently verified new digest is explicitly adopted.
 
-The unpublished v0.1.71 release candidate adopts Workflow 0.95.1 and
+The published v0.1.71 release adopted Workflow 0.95.1 and
 Compute Core 0.9.4. Tag release validation uses wfctl 0.95.1, and the
 nonpublishing compatibility matrix also retains 0.74.6, 0.88.3 and 0.93.1
 against the same plugin binary. This dependency and release-metadata update
@@ -64,19 +64,33 @@ reviewed release candidate, stamp and check that exact tag with the existing
 release-prep command:
 
 ```sh
-tag=v0.1.71 # replace with the intended unused release tag
+tag=v0.1.73 # replace with the intended unused release tag
 go run ./cmd/release-prep --tag "$tag" --write
 go run ./cmd/release-prep --tag "$tag"
 go test ./...
 ```
 
-After the metadata is reviewed and merged, the release owner must rerun
-`go run ./cmd/release-prep --tag "$tag"` on the exact signed, qualified main
-commit before creating the tag. The ordinary no-argument CI check validates
-the declared manifest version, not an intended future tag. The tag-triggered
-release repeats the exact-tag check and wfctl publication-contract validation;
-a stale manifest must stop before tagging. Preserve failed tags rather than
-moving, deleting, or reusing them.
+After the metadata is reviewed and merged and normal main CI passes, run the
+read-only **Release Candidate** workflow on `main` with the exact signed main
+commit SHA and prospective tag. The workflow uses the same check-only release
+metadata and pinned wfctl publication-contract validation as the tagged build.
+For example:
+
+```sh
+sha=$(git rev-parse HEAD) # exact signed main, not a branch name
+# Dispatch only after verifying main still points at this SHA.
+gh workflow run release-candidate.yml --ref main \
+  -f candidate_ref="$sha" -f candidate_tag="$tag"
+```
+
+The release coordinator must require the successful run's exact SHA and
+prospective tag receipt before creating that tag, and recheck main and tag
+absence immediately before tagging. The candidate run is evidence, not an
+automatic tag-creation protection.
+Ordinary no-argument CI only validates the manifest's declared version, not an
+intended future tag. Tagged release validation repeats the check; neither gate
+rewrites source metadata. Preserve failed tags rather than moving, deleting, or
+reusing them.
 
 ## Worker runtime
 
