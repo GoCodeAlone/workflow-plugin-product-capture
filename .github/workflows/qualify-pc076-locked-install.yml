@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - name: Bind exact public draft source
         env:
@@ -30,7 +30,8 @@ jobs:
           set -euo pipefail
           test "$BASE" = 8f230cebcefeabd1dc29172de79d91338e2e40cf
           test "$(git rev-parse HEAD)" = "$HEAD"
-          test "$(git show -s --format=%P HEAD)" = 5ff5b7ad29f0ec2705e3edfb2ead566518a38c8c
+          test "$(git show -s --format=%P HEAD)" = c829e356d9bdd0956810852df992cc29ee997ffd
+          test "$(git show -s --format=%P c829e356d9bdd0956810852df992cc29ee997ffd)" = 5ff5b7ad29f0ec2705e3edfb2ead566518a38c8c
           test "$(git show -s --format=%P 5ff5b7ad29f0ec2705e3edfb2ead566518a38c8c)" = 3c3f7693c931b7f8e34adbf5894275c8647a49e8
           test "$(git show -s --format=%P 3c3f7693c931b7f8e34adbf5894275c8647a49e8)" = "$BASE"
           test "$(git rev-parse "$BASE^{tree}")" = 9fafec1d7f5567e1a4228956d83d622810de8b51
@@ -163,8 +164,10 @@ jobs:
                 trust: first_party
           REGISTRY
           cp wfctl.yaml "$receipt/manifest.yaml"
-          cp .wfctl-lock.yaml "$receipt/lock.yaml"
+          cp .wfctl-lock.yaml "$receipt/legacy-lock.yaml"
           cp registry.yaml "$receipt/registry.yaml"
+          # Released plugin lock discovers registry only beside manifest/lock.
+          cp registry.yaml .wfctl.yaml
           stage=registry-before
           registry_url=https://gocodealone.github.io/workflow-registry/v1/plugins/workflow-plugin-product-capture/manifest.json
           "${clean[@]}" curl --disable --fail --silent --show-error --proto '=https' --max-time 30 --max-filesize 65536 "$registry_url" > "$receipt/registry-before.json"
@@ -203,6 +206,95 @@ jobs:
           printf 'qualification stage=registry-before six registry platform pins verified; only runner platform will be installed\n'
           initial_plugin_entry=$(find "$work/plugins" -mindepth 1 -print -quit)
           test -z "$initial_plugin_entry"
+          stage=legacy-provenance-negative
+          if "${clean[@]}" timeout --kill-after=5s 120s "$wfctl" plugin install --locked --manifest "$work/project/wfctl.yaml" --lock-file "$work/project/.wfctl-lock.yaml" --config "$work/project/registry.yaml" --plugin-dir "$work/plugins" --engine-version v0.93.0 > "$receipt/legacy.log" 2>&1; then
+            printf 'qualification refused legacy lock unexpectedly accepted\n' >&2
+            exit 1
+          else
+            rc=$?
+            test "$rc" -eq 1
+            printf '%s\n' "error: lockfile provenance missing; run 'wfctl plugin install' or 'wfctl plugin lock'" | cmp -s - "$receipt/legacy.log"
+          fi
+          cmp .wfctl-lock.yaml "$receipt/legacy-lock.yaml"
+          cmp wfctl.yaml "$receipt/manifest.yaml"
+          cmp .wfctl.yaml "$receipt/registry.yaml"
+          cmp registry.yaml "$receipt/registry.yaml"
+          initial_plugin_entry=$(find "$work/plugins" -mindepth 1 -print -quit)
+          test -z "$initial_plugin_entry"
+          printf 'qualification stage=legacy-provenance-negative exact refusal and no mutation\n'
+          stage=generate-lock
+          if "${clean[@]}" timeout --kill-after=5s 120s "$wfctl" plugin lock --manifest "$work/project/wfctl.yaml" --lock-file "$work/project/.wfctl-lock.yaml" --compat-mode enforce --engine-version v0.93.0 > "$receipt/generate.log" 2>&1; then
+            printf 'qualification stage=generate-lock exit=0\n'
+          else
+            rc=$?
+            printf 'qualification refused stage=generate-lock exit=%s\n' "$rc" >&2
+            log_metadata "$receipt/generate.log" || true
+            exit "$rc"
+          fi
+          test -f .wfctl-lock.yaml && test ! -L .wfctl-lock.yaml
+          test "$(wc -c < .wfctl-lock.yaml)" -le 16384
+          test "$(wc -c < "$receipt/generate.log")" -le 16384
+          cmp wfctl.yaml "$receipt/manifest.yaml"
+          cmp .wfctl.yaml "$receipt/registry.yaml"
+          cmp registry.yaml "$receipt/registry.yaml"
+          initial_plugin_entry=$(find "$work/plugins" -mindepth 1 -print -quit)
+          test -z "$initial_plugin_entry"
+          stage=generated-lock-validation
+          # Parse the producer's generated YAML via standard Psych AST.
+          # No aliases, explicit tags, duplicate keys, or arbitrary YAML types.
+          ruby -rpsych -rjson -rdigest -rtime - .wfctl-lock.yaml "$receipt/registry-before.json" "$receipt/lock-validation.json" <<'RUBY'
+          def require_value(ok, reason)
+            abort("generated lock refused: #{reason}") unless ok
+          end
+          def decode(node, depth=0)
+            require_value(depth <= 8 && node.respond_to?(:anchor) && node.anchor.nil? && node.tag.nil?, "yaml-node")
+            case node
+            when Psych::Nodes::Scalar
+              require_value(node.value.ascii_only? && node.value.bytesize <= 1024, "scalar")
+              node.value
+            when Psych::Nodes::Mapping
+              require_value(node.children.length.even? && node.children.length <= 32, "mapping")
+              map = {}
+              node.children.each_slice(2) do |key, value|
+                require_value(key.is_a?(Psych::Nodes::Scalar), "key")
+                k = decode(key, depth+1)
+                require_value(!map.key?(k), "duplicate-key")
+                map[k] = decode(value, depth+1)
+              end
+              map
+            else
+              abort("generated lock refused: unsupported-yaml")
+            end
+          end
+          def keys(map, expected)
+            map.is_a?(Hash) && map.keys.sort == expected.sort
+          end
+          stream = Psych.parse_stream(File.binread(ARGV[0]))
+          require_value(stream.children.size == 1 && stream.children[0].children.size == 1, "one-document")
+          lock = decode(stream.children[0].children[0])
+          require_value(keys(lock, %w[version generated_at source_manifest_sha256 lockfile_sha256 plugins]) && lock["version"]=="1", "root")
+          require_value(lock["generated_at"].match?(/\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\z/) && Time.iso8601(lock["generated_at"]).utc?, "timestamp")
+          name = "workflow-plugin-product-capture"
+          source = "github.com/GoCodeAlone/workflow-plugin-product-capture"
+          require_value(keys(lock["plugins"], [name]), "plugin-set")
+          entry = lock["plugins"][name]
+          require_value(keys(entry, %w[version source platforms]) && ["0.1.76","v0.1.76"].include?(entry["version"]) && entry["source"]==source, "entry")
+          registry = JSON.parse(File.binread(ARGV[1]))
+          expected = registry.fetch("downloads").to_h { |row| [row.fetch("os")+"-"+row.fetch("arch"), row] }
+          require_value(expected.size==6 && keys(entry["platforms"], expected.keys), "platform-set")
+          platforms = entry["platforms"].sort.map do |key, row|
+            require_value(keys(row, %w[url sha256]) && row["url"]==expected[key]["url"] && row["sha256"]==expected[key]["sha256"], "platform-pin")
+            {"name"=>key, "url"=>row["url"], "sha256"=>row["sha256"]}
+          end
+          # Same ordered, ASCII-only JSON field shape as released Go digest
+          # structs. GeneratedAt is deliberately excluded by that contract.
+          manifest_digest = Digest::SHA256.hexdigest(JSON.generate({"version"=>1, "plugins"=>[{"name"=>name,"version"=>"v0.1.76","source"=>source}]}))
+          lock_digest = Digest::SHA256.hexdigest(JSON.generate({"version"=>1, "plugins"=>[{"name"=>name,"version"=>entry["version"],"source"=>source,"platforms"=>platforms}]}))
+          require_value(lock["source_manifest_sha256"]==manifest_digest && lock["lockfile_sha256"]==lock_digest, "canonical-provenance")
+          File.write(ARGV[2],JSON.pretty_generate({"source_manifest_sha256"=>manifest_digest,"lockfile_sha256"=>lock_digest,"version"=>entry["version"],"verified_platforms"=>platforms.size})+"\n")
+          RUBY
+          cp .wfctl-lock.yaml "$receipt/lock.yaml"
+          printf 'qualification stage=generated-lock-validation six exact pins and independent canonical digests verified\n'
           for phase in cold warm; do
             stage="$phase-install"
             if "${clean[@]}" timeout --kill-after=5s 120s "$wfctl" plugin install --locked --manifest "$work/project/wfctl.yaml" --lock-file "$work/project/.wfctl-lock.yaml" --config "$work/project/registry.yaml" --plugin-dir "$work/plugins" --engine-version v0.93.0 > "$receipt/$phase.log" 2>&1; then
@@ -213,15 +305,27 @@ jobs:
               log_metadata "$receipt/$phase.log" || true
               exit "$rc"
             fi
-            stage="$phase-registry-checksum"
-            require_marker "$receipt/$phase.log" 'Found in registry "qualified-pages".' missing-registry
-            require_marker "$receipt/$phase.log" 'Checksum verified.' missing-checksum
+            stage="$phase-archive-custody"
+            # Modern locked path downloads exact archive directly; warm reuse
+            # must not claim a fresh download or checksum marker.
+            archive_url=https://github.com/GoCodeAlone/workflow-plugin-product-capture/releases/download/v0.1.76/workflow-plugin-product-capture-linux-amd64.tar.gz
+            if test "$phase" = cold; then
+              require_marker "$receipt/$phase.log" "Downloading $archive_url..." missing-pinned-download
+            else
+              if grep -Fq 'Downloading ' "$receipt/$phase.log"; then
+                printf 'qualification refused unexpected warm download\n' >&2
+                exit 1
+              else
+                test "$?" -eq 1
+              fi
+            fi
             stage="$phase-lock-custody"
             cmp wfctl.yaml "$receipt/manifest.yaml"
             cmp .wfctl-lock.yaml "$receipt/lock.yaml"
             cmp registry.yaml "$receipt/registry.yaml"
+            cmp .wfctl.yaml "$receipt/registry.yaml"
             stage="$phase-installed-custody"
-            python3 -I - "$work/plugins" "$receipt/$phase-inventory.json" "$receipt/registry-before.json" <<'PYTHON'
+            python3 -I - "$work/plugins" "$receipt/$phase-inventory.json" "$receipt/registry-before.json" "$receipt/lock-validation.json" <<'PYTHON'
           import hashlib,json,pathlib,sys
           def require(ok, reason):
               if not ok:
@@ -238,6 +342,10 @@ jobs:
               result[str(p.relative_to(root))]={"bytes":p.stat().st_size,"sha256":h}
           require(result.get("product-capture/product-capture")=={"bytes":33390752,"sha256":"d28fa725fc4d4ab661c88ec6117218d3579182eb28665c9bd0b1fefb7f9f429a"},"plugin-binary")
           require(result.get("product-capture/product-capture-provider")=={"bytes":12955808,"sha256":"c5d69e56952c5221bad8f855bb25b7be7bd4776fa81f06c2ab6c0346bf54848e"},"provider-binary")
+          meta=json.loads((root/"product-capture/.wfctl-install.json").read_bytes())
+          lock_version=json.load(open(sys.argv[4]))["version"]
+          platform=next(d for d in registry["downloads"] if (d["os"],d["arch"])==("linux","amd64"))
+          require(meta=={"version":lock_version,"source":"github.com/GoCodeAlone/workflow-plugin-product-capture","platform":"linux-amd64","url":platform["url"],"sha256":platform["sha256"]},"archive-receipt")
           installed=json.loads((root/"product-capture/plugin.json").read_bytes())
           require(isinstance(installed.get("version"),str) and installed["version"].removeprefix("v")=="0.1.76","manifest-version")
           require("capabilities" in installed and "capabilities" in registry and installed["capabilities"]==registry["capabilities"],"manifest-capabilities")
@@ -257,11 +365,11 @@ jobs:
           tree_id=$(git rev-parse 'HEAD^{tree}')
           [[ "$tree_id" =~ ^[0-9a-f]{40}$ ]]
           jq -n --arg repo "$GITHUB_REPOSITORY" --arg base "$BASE" --arg head "$HEAD" --arg workflow_sha "$GITHUB_WORKFLOW_SHA" --arg merge_sha "$GITHUB_SHA" --arg tree "$tree_id" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" '
-            {repository:$repo,base:$base,head:$head,tree:$tree,workflow_sha:$workflow_sha,merge_sha:$merge_sha,run:$run,attempt:$attempt,cli:"v0.96.2",cli_sha256:"ad4d84a3166be89f380428d7557ec8059a858a6c124ecf0cae474fec4ffda093",plugin:"v0.1.76",locked_install:"cold_and_warm_reinstall_exact",scope:"synthetic public single-plugin; no cache-hit, engine compatibility or service execution claim"}' > "$receipt/receipt.json"
+            {repository:$repo,base:$base,head:$head,tree:$tree,workflow_sha:$workflow_sha,merge_sha:$merge_sha,run:$run,attempt:$attempt,cli:"v0.96.2",cli_sha256:"ad4d84a3166be89f380428d7557ec8059a858a6c124ecf0cae474fec4ffda093",plugin:"v0.1.76",locked_install:"generated_lock_cold_exact_archive_warm_byte_preservation",scope:"synthetic public single-plugin; no fresh warm archive attestation, engine compatibility or service execution claim"}' > "$receipt/receipt.json"
           cd "$receipt"
-          sha256sum manifest.yaml lock.yaml registry.yaml registry-before.json registry-after.json cold.log warm.log cold-inventory.json warm-inventory.json receipt.json > checksums.sha256
+          sha256sum manifest.yaml legacy-lock.yaml legacy.log lock.yaml generate.log lock-validation.json registry.yaml registry-before.json registry-after.json cold.log warm.log cold-inventory.json warm-inventory.json receipt.json > checksums.sha256
           receipt_count=$(find . -maxdepth 1 -type f | wc -l)
-          test "$receipt_count" -eq 11
+          test "$receipt_count" -eq 15
           receipt_bytes=$(du -sb . | cut -f1)
           test "$receipt_bytes" -lt 131072
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
